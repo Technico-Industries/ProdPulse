@@ -143,16 +143,17 @@ export const ASSEMBLY_SCHEDULE: ScheduleProfile = {
 };
 
 // ── Bawal 1 → Welding ──
-// Shift A 7:00 AM – 5:00 PM, lunch 11:15–11:45 AM: 10:00–11:15 and
-// 11:45–1:00 are the two 75-minute slots. Tea 9:30–9:40 AM and 2:00–2:10 PM;
-// the first 10 minutes (7:00–7:10) are the startup reserve.
-// Shift B 5:00 PM – 3:00 AM, lunch 9:15–9:45 PM: 8:00–9:15 and 9:45–11:00
-// are the 75-minute slots. Tea 11:30–11:40 PM and 1:30–1:40 AM, startup reserve 5:00–5:10 PM,
-// and the 4:30–4:40 AM tea break only when overtime is worked.
+// Shift A 7:00 AM – 3:30 PM (OT after 3:30), lunch 11:15–11:45 AM:
+// 10:00–11:15 and 11:45–1:00 are the two 75-minute slots. Tea 9:30–9:40 AM
+// and 2:00–2:10 PM; the first 10 minutes (7:00–7:10) are the startup reserve.
+// Shift B 7:00 PM – 3:30 AM (OT after 3:30), lunch 9:15–9:45 PM: 8:00–9:15
+// and 9:45–11:00 are the 75-minute slots. Tea 11:30–11:40 PM and 1:30–1:40 AM,
+// startup reserve 7:00–7:10 PM, and the 4:30–4:40 AM tea break only when
+// overtime is worked.
 export const WELDING_SHIFT_A_START = 7 * 60;
-export const WELDING_SHIFT_A_END = 17 * 60;
-export const WELDING_SHIFT_B_START = 17 * 60;
-export const WELDING_SHIFT_B_END_ABS = 24 * 60 + 3 * 60;
+export const WELDING_SHIFT_A_END = 15 * 60 + 30;
+export const WELDING_SHIFT_B_START = 19 * 60;
+export const WELDING_SHIFT_B_END_ABS = 24 * 60 + 3 * 60 + 30;
 export const WELDING_SHIFT_A_LUNCH: TimeInterval = { start: 11 * 60 + 15, end: 11 * 60 + 45 };
 export const WELDING_SHIFT_B_LUNCH: TimeInterval = { start: 21 * 60 + 15, end: 21 * 60 + 45 };
 export const WELDING_SHIFT_A_TEA_BREAKS: TimeInterval[] = [
@@ -179,7 +180,7 @@ export const WELDING_SCHEDULE: ScheduleProfile = {
         [14 * 60]: 50,
         ...(ot >= WELDING_OT_FIXED_HOUR_MIN_OT ? { [17 * 60]: 50 } : {}),
       }),
-      startWindow: { start: 7 * 60, end: 17 * 60 },
+      startWindow: { start: 7 * 60, end: 18 * 60 + 30 },
     },
     B: {
       start: WELDING_SHIFT_B_START,
@@ -192,10 +193,10 @@ export const WELDING_SCHEDULE: ScheduleProfile = {
         ...(ot > 0 ? [WELDING_SHIFT_B_OT_TEA_BREAK] : []),
       ],
       // Shift B keeps each slot's own productive time (the startup reserve
-      // and tea breaks already make 5–6 PM, 11 PM–12 AM, 1–2 AM and OT
+      // and tea breaks already make 7–8 PM, 11 PM–12 AM, 1–2 AM and OT
       // 4–5 AM 50 minutes).
       fixedCeilings: () => ({}),
-      startWindow: { start: 17 * 60, end: 6 * 60 + 30 },
+      startWindow: { start: 19 * 60, end: 6 * 60 + 30 },
     },
   },
 };
@@ -581,7 +582,7 @@ export function validateProductionStartTime(
 // Start inclusive, end exclusive. 18:30–19:00 and 06:30–07:00 belong to
 // neither shift. Applies only to starting a new session — a running session
 // is never blocked by it.
-// Welding (WELDING_SCHEDULE): Shift A 07:00 – 17:00, Shift B 17:00 – 06:30.
+// Welding (WELDING_SCHEDULE) uses the same start windows.
 export const SHIFT_START_WINDOWS: Record<ShiftCode, TimeInterval> = {
   A: ASSEMBLY_SCHEDULE.shifts.A.startWindow,
   B: ASSEMBLY_SCHEDULE.shifts.B.startWindow, // wraps past midnight

@@ -2,9 +2,10 @@
 //
 // Supervisor "Running Lines" page — one swipe left of the supervisor
 // overview (SupervisorDashboardPager), also reachable from the pager's
-// tabs on web. Lists EVERY line with an active production session, whoever
-// started it, so any supervisor can open one and continue its hourly entry
-// (supervisor handover).
+// tabs on web. Lists every line with an active production session in the
+// signed-in supervisor's plant + workshop (users/{uid}), whoever started it,
+// so a supervisor can open one and continue its hourly entry (supervisor
+// handover). Sessions the supervisor started themselves always show.
 //
 // Data — no new source and nothing invented:
 //   activeSessions/{lineId}  live listener (the session docs
@@ -24,7 +25,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, Pressable, StyleSheet, ScrollView, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { useAuthStore } from '../stores/authStore';
 import { timestampToMillis } from '../utils/productionDay';
@@ -45,6 +46,11 @@ function prettyDate(s: string | null): string {
   if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return '—';
   const [y, m, d] = s.split('-');
   return `${d} ${MONTHS[Number(m) - 1]} ${y}`;
+}
+
+// Case / whitespace-insensitive match for plant & workshop names.
+function sameValue(a: string | null | undefined, b: string | null | undefined) {
+  return !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
 function formatInt(n: number) {
@@ -78,8 +84,28 @@ export default function RunningLinesScreen() {
   const [records, setRecords] = useState<RunningRecord[]>([]);
   const [recordsError, setRecordsError] = useState<string | null>(null);
   const [partsByLine, setPartsByLine] = useState<LinePartsLookup>({});
+  // Authoritative plant / workshop per line (productionLines doc).
+  const [lineScope, setLineScope] = useState<Record<string, { plant: string | null; workshop: string | null }>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [retryToken, setRetryToken] = useState(0);
+
+  // The signed-in supervisor's own plant / workshop (users/{uid}). Running
+  // Lines only shows lines in that plant + workshop.
+  const [myScope, setMyScope] = useState<{ plant: string | null; workshop: string | null } | null>(null);
+  const [scopeError, setScopeError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!user) return;
+    setScopeError(null);
+    getDoc(doc(db, 'users', user.uid))
+      .then((snap) => {
+        const d: any = snap.exists() ? snap.data() : {};
+        setMyScope({ plant: d.plant ?? null, workshop: d.workshop ?? null });
+      })
+      .catch((e) => {
+        console.error('[RunningLines] user profile read failed', e);
+        setScopeError('Unable to load your plant and workshop');
+      });
+  }, [user?.uid, retryToken]);
 
   // Every active session, live.
   useEffect(() => {
@@ -106,8 +132,10 @@ export default function RunningLinesScreen() {
     getDocs(collection(db, 'productionLines'))
       .then((snap) => {
         const map: LinePartsLookup = {};
+        const scope: Record<string, { plant: string | null; workshop: string | null }> = {};
         snap.docs.forEach((d) => {
           const data: any = d.data();
+          scope[d.id] = { plant: data.plant ?? null, workshop: data.workshop ?? null };
           const parts =
             Array.isArray(data.parts) && data.parts.length ? data.parts :
             Array.isArray(data.models) && data.models.length ? data.models :
@@ -115,6 +143,7 @@ export default function RunningLinesScreen() {
           map[d.id] = parts.map((p: any) => ({ name: p?.name ?? p?.partName ?? '' }));
         });
         setPartsByLine(map);
+        setLineScope(scope);
       })
       .catch((e) => console.warn('[RunningLines] productionLines read failed', e));
   }, [retryToken]);
@@ -170,7 +199,27 @@ export default function RunningLinesScreen() {
     return () => clearInterval(id);
   }, []);
 
-  const cards = useMemo(() => buildRunningLineCards(sessions, records, partsByLine, nowMs), [sessions, records, partsByLine, nowMs]);
+  // Only sessions on lines in the supervisor's plant + workshop. The line
+  // doc's plant/workshop wins; the session's stamped values are the
+  // fallback. A session this supervisor started themselves always stays.
+  const scopedSessions = useMemo(() => {
+    if (!myScope?.plant || !myScope?.workshop) return sessions.filter((s) => !isHandover(s.startedBy.uid, user?.uid));
+    return sessions.filter((s) => {
+      if (!isHandover(s.startedBy.uid, user?.uid)) return true;
+      const line = lineScope[s.lineId];
+      const plant = line?.plant ?? s.plant;
+      const workshop = line?.workshop ?? s.workshop;
+      return sameValue(plant, myScope.plant) && sameValue(workshop, myScope.workshop);
+    });
+  }, [sessions, lineScope, myScope, user?.uid]);
+
+  const scopeMissing = !!myScope && (!myScope.plant || !myScope.workshop);
+  const scopeLoading = !myScope && !scopeError;
+
+  const cards = useMemo(
+    () => buildRunningLineCards(scopedSessions, records, partsByLine, nowMs),
+    [scopedSessions, records, partsByLine, nowMs]
+  );
   const columns = width >= 1100 ? 3 : width >= 700 ? 2 : 1;
   const cardWidth = columns === 1 ? '100%' : `${100 / columns - 1.4}%`;
 
@@ -181,9 +230,13 @@ export default function RunningLinesScreen() {
       <View style={styles.header}>
         <View style={{ flex: 1 }}>
           <Text style={styles.brand}>Running Lines</Text>
-          <Text style={styles.brandSub}>Open a line to continue its production entry</Text>
+          <Text style={styles.brandSub}>
+            {myScope?.plant && myScope?.workshop
+              ? `${myScope.plant} · ${myScope.workshop} — open a line to continue its entry`
+              : 'Open a line to continue its production entry'}
+          </Text>
         </View>
-        {!sessionsLoading && !sessionsError ? (
+        {!sessionsLoading && !scopeLoading && !sessionsError ? (
           <View style={styles.countPill}>
             <Text style={styles.countPillText}>{cards.length} LIVE</Text>
           </View>
@@ -191,15 +244,15 @@ export default function RunningLinesScreen() {
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {sessionsLoading ? (
+        {sessionsLoading || scopeLoading ? (
           <View style={styles.stateBlock}>
             <ActivityIndicator size="large" color="#3E7CB1" />
             <Text style={styles.stateText}>Loading running lines…</Text>
           </View>
-        ) : sessionsError ? (
+        ) : sessionsError || scopeError ? (
           <View style={styles.stateCard}>
             <Ionicons name="cloud-offline-outline" size={30} color="#D64545" />
-            <Text style={styles.stateTitle}>{sessionsError}</Text>
+            <Text style={styles.stateTitle}>{sessionsError ?? scopeError}</Text>
             <Text style={styles.stateText}>Check your connection and try again.</Text>
             <Pressable
               onPress={() => setRetryToken((t) => t + 1)}
@@ -211,11 +264,19 @@ export default function RunningLinesScreen() {
               <Text style={styles.actionText}>Retry</Text>
             </Pressable>
           </View>
+        ) : scopeMissing && cards.length === 0 ? (
+          <View style={styles.stateCard}>
+            <Ionicons name="business-outline" size={30} color="#8A96A3" />
+            <Text style={styles.stateTitle}>No plant or workshop assigned</Text>
+            <Text style={styles.stateText}>
+              Ask an admin to set your plant and workshop in Manage Incharge to see running lines.
+            </Text>
+          </View>
         ) : cards.length === 0 ? (
           <View style={styles.stateCard}>
             <Ionicons name="power-outline" size={30} color="#8A96A3" />
             <Text style={styles.stateTitle}>No lines running</Text>
-            <Text style={styles.stateText}>No production line has an active session right now.</Text>
+            <Text style={styles.stateText}>No line in your plant and workshop has an active session right now.</Text>
             <Pressable
               onPress={() => navigation.navigate('RecordProduction')}
               style={({ pressed }) => [styles.actionButtonPrimary, pressed && styles.pressed]}

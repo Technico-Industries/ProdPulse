@@ -54,4 +54,12 @@ export const SUPERVISOR_MENU_ITEMS: AdminMenuItem[] = [
     accent: '#8A5CF5',
     route: 'ManageManpower',
   },
+  {
+    key: 'my-team',
+    title: 'My Team',
+    subtitle: 'Supervisors in your plant and workshop',
+    icon: 'people',
+    accent: '#3E7CB1',
+    route: 'MyTeam',
+  },
 ];

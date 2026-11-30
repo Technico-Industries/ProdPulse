@@ -124,6 +124,9 @@ function EfficiencyCapsule({ card, expanded, onPress }: { card: LiveLine; expand
   const figures = capsuleFigures(card);
   const pct = active ? formatCapsulePct(card.efficiency) : '—';
   const inactive = !active;
+  // Shift letter (A / B) of the running session, shown as a small tag inside
+  // the capsule's left end. Hidden when the line isn't running.
+  const shiftCode = card.status !== 'not_running' && card.session?.shift ? card.session.shift.trim().toUpperCase() : null;
 
   return (
     <Pressable
@@ -131,7 +134,7 @@ function EfficiencyCapsule({ card, expanded, onPress }: { card: LiveLine; expand
       style={({ pressed }) => [styles.capsule, pressed && styles.capsulePressed]}
       accessibilityRole="button"
       accessibilityState={{ expanded }}
-      accessibilityLabel={`${card.lineName}: ${figures === '— / —' ? 'no production yet' : `${figures.replace(' / ', ' of ')} parts`}, efficiency ${
+      accessibilityLabel={`${card.lineName}${shiftCode ? `, shift ${shiftCode}` : ''}: ${figures === '— / —' ? 'no production yet' : `${figures.replace(' / ', ' of ')} parts`}, efficiency ${
         active ? `${pct.replace('%', ' percent')}` : 'not available'
       }`}
       accessibilityHint={expanded ? 'Hides slot, rejection and downtime details' : 'Shows slot, rejection and downtime details'}
@@ -145,6 +148,11 @@ function EfficiencyCapsule({ card, expanded, onPress }: { card: LiveLine; expand
         <Text style={[styles.capsulePct, inactive && styles.capsuleTextInactive]}>{pct}</Text>
         <Text style={[styles.capsuleFigures, inactive && styles.capsuleTextInactive]}>{figures}</Text>
       </View>
+      {shiftCode ? (
+        <View style={styles.capsuleShift} pointerEvents="none">
+          <Text style={styles.capsuleShiftText}>{shiftCode}</Text>
+        </View>
+      ) : null}
     </Pressable>
   );
 }
@@ -1128,6 +1136,24 @@ const styles = StyleSheet.create({
   },
   // Not running / nothing saved: the same grey "—" as before.
   capsuleTextInactive: { color: '#8A96A3' },
+  // Small shift tag (A / B) at the capsule's left end, vertically centred.
+  capsuleShift: {
+    position: 'absolute',
+    left: 8,
+    top: (CAPSULE_HEIGHT - 18) / 2,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  capsuleShiftText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    lineHeight: 12,
+    fontWeight: '900',
+  },
 
   // Expanded card: the whole grid row, on a subtle panel.
   cellExpanded: { width: '100%' },

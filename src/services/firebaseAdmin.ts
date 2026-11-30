@@ -9,7 +9,7 @@ function getSecondaryAuth() {
   const secondaryApp = getApps().some((a) => a.name === SECONDARY_APP_NAME)
     ? getApp(SECONDARY_APP_NAME)
     : initializeApp(firebaseConfig, SECONDARY_APP_NAME);
-  // No persistence needed here — this auth instance only lives long enough
+  // No persistence needed here â€” this auth instance only lives long enough
   // to create the account, then immediately signs itself out.
   return getAuth(secondaryApp);
 }
@@ -20,6 +20,7 @@ interface NewSupervisor {
   email: string;
   password: string;
   plant: string;
+  workshop: string;
   assign: string; // Supervisor | Technician | Restocker | Quality Control
   createdBy: string; // admin uid
 }
@@ -37,6 +38,7 @@ export async function createSupervisorAccount({
   email,
   password,
   plant,
+  workshop,
   assign,
   createdBy,
 }: NewSupervisor) {
@@ -48,6 +50,7 @@ export async function createSupervisorAccount({
     employeeCode: employeeCode.trim(),
     email: email.trim(),
     plant,
+    workshop,
     assign,
     role: 'supervisor',
     active: true,
@@ -64,7 +67,7 @@ export async function createSupervisorAccount({
 /**
  * Sends Firebase's built-in password reset email to a supervisor's login
  * email. This does not require signing in as them and does not disturb the
- * admin's current session — it just triggers Firebase's own reset flow.
+ * admin's current session â€” it just triggers Firebase's own reset flow.
  */
 export async function sendSupervisorPasswordReset(email: string) {
   await sendPasswordResetEmail(auth, email.trim());

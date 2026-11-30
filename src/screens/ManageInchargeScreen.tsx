@@ -15,13 +15,15 @@ import WebRefreshButton from '../components/WebRefreshButton';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../services/firebase';
-import { ASSIGN_ROLES } from '../constants/lineOptions';
+import { ASSIGN_ROLES, WORKSHOPS } from '../constants/lineOptions';
 
 interface InchargeItem {
   id: string;
   name: string;
   employeeCode: string;
   email: string;
+  plant: string;
+  workshop: string;
   assign: string;
   active: boolean;
 }
@@ -35,6 +37,7 @@ export default function ManageInchargeScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [assignFilter, setAssignFilter] = useState<string | null>(null);
+  const [workshopFilter, setWorkshopFilter] = useState<string | null>(null);
 
   const fetchIncharges = useCallback(async () => {
     setLoadError(null);
@@ -49,6 +52,8 @@ export default function ManageInchargeScreen() {
             name: data.name ?? 'Unnamed',
             employeeCode: data.employeeCode ?? '',
             email: data.email ?? '—',
+            plant: data.plant ?? '',
+            workshop: data.workshop ?? '',
             assign: data.assign ?? '',
             active: data.active !== false,
           };
@@ -78,6 +83,7 @@ export default function ManageInchargeScreen() {
     if (statusFilter === 'active' && !s.active) return false;
     if (statusFilter === 'inactive' && s.active) return false;
     if (assignFilter && s.assign !== assignFilter) return false;
+    if (workshopFilter && s.workshop !== workshopFilter) return false;
     const q = searchQuery.trim().toLowerCase();
     if (q) {
       const matchesName = s.name.toLowerCase().includes(q);
@@ -162,6 +168,30 @@ export default function ManageInchargeScreen() {
         </View>
       </View>
 
+      <View style={styles.filterGroup}>
+        <Text style={styles.filterLabel}>WORKSHOP</Text>
+        <View style={styles.chipRow}>
+          <Pressable
+            onPress={() => setWorkshopFilter(null)}
+            style={[styles.chip, !workshopFilter && styles.chipSelected]}
+          >
+            <Text style={[styles.chipText, !workshopFilter && styles.chipTextSelected]}>All</Text>
+          </Pressable>
+          {WORKSHOPS.map((w) => {
+            const selected = workshopFilter === w;
+            return (
+              <Pressable
+                key={w}
+                onPress={() => setWorkshopFilter(selected ? null : w)}
+                style={[styles.chip, selected && styles.chipSelected]}
+              >
+                <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{w}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
       {!loading && !loadError && incharges.length > 0 && (
         <Text style={styles.resultCount}>
           {filteredIncharges.length} of {incharges.length} incharge{incharges.length === 1 ? '' : 's'}
@@ -217,7 +247,11 @@ export default function ManageInchargeScreen() {
                   {item.employeeCode ? `${item.employeeCode} · ` : ''}
                   {item.email}
                 </Text>
-                {item.assign ? <Text style={styles.cardAssign}>{item.assign}</Text> : null}
+                {item.assign || item.plant || item.workshop ? (
+                  <Text style={styles.cardAssign}>
+                    {[item.assign, item.plant, item.workshop].filter(Boolean).join(' · ')}
+                  </Text>
+                ) : null}
               </View>
               <View style={[styles.statusBadge, !item.active && styles.statusBadgeInactive]}>
                 <Text style={[styles.statusText, !item.active && styles.statusTextInactive]}>

@@ -16,7 +16,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { useAuthStore } from '../stores/authStore';
 import { createSupervisorAccount } from '../services/firebaseAdmin';
-import { PLANTS, ASSIGN_ROLES } from '../constants/lineOptions';
+import { PLANTS, WORKSHOPS, ASSIGN_ROLES } from '../constants/lineOptions';
 
 function ChipSelector({
   label,
@@ -60,6 +60,7 @@ export default function RegisterInchargeScreen() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [plant, setPlant] = useState<string | null>(null);
+  const [workshop, setWorkshop] = useState<string | null>(null);
   const [assign, setAssign] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -83,6 +84,7 @@ export default function RegisterInchargeScreen() {
     if (!employeeCode.trim()) return 'Employee code is required.';
     if (!email.trim() || !email.includes('@')) return 'Enter a valid email address.';
     if (!plant) return 'Select a plant.';
+    if (!workshop) return 'Select a workshop.';
     if (!assign) return 'Select what this incharge is assigned as.';
     if (password.length < 6) return 'Password must be at least 6 characters.';
     if (password !== confirmPassword) return 'Passwords do not match.';
@@ -104,6 +106,7 @@ export default function RegisterInchargeScreen() {
         email,
         password,
         plant: plant!,
+        workshop: workshop!,
         assign: assign!,
         createdBy: user?.uid ?? 'unknown',
       });
@@ -167,6 +170,7 @@ export default function RegisterInchargeScreen() {
           </View>
 
           <ChipSelector label="PLANT" options={PLANTS} value={plant} onChange={setPlant} />
+          <ChipSelector label="WORKSHOP" options={WORKSHOPS} value={workshop} onChange={setWorkshop} />
           <ChipSelector label="ASSIGN AS" options={ASSIGN_ROLES} value={assign} onChange={setAssign} />
 
           <View style={styles.field}>

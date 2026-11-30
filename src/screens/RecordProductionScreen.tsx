@@ -744,7 +744,7 @@ function formatSessionStartedAt(ms: number | null): string {
 }
 
 // Default Production Start Time for a shift: its scheduled start (Assembly
-// Shift A 07:00, Shift B 19:00; Welding 07:00 / 17:00). The supervisor
+// Shift A 07:00, Shift B 19:00 — same for Welding). The supervisor
 // overwrites it when production actually started later.
 function defaultStartTimeText(shift: 'A' | 'B', profile: ScheduleProfile = ASSEMBLY_SCHEDULE): string {
   return formatAbsMinutes24(shiftSchedule(shift, profile).start);

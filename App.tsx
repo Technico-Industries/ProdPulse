@@ -35,6 +35,7 @@ import QualityAnalysisScreen from './src/screens/QualityAnalysisScreen';
 import AIAssistantScreen from './src/screens/AIAssistantScreen';
 import ModelPartProductionScreen from './src/screens/ModelPartProductionScreen';
 import LiveDashboardScreen from './src/screens/LiveDashboardScreen';
+import MyTeamScreen from './src/screens/MyTeamScreen';
 
 
 // Unchanged — every existing route name, kept in one place so both
@@ -71,6 +72,7 @@ export type RootStackParamList = {
   ModelPartProduction: undefined;
   // Web: opened in a new tab by the admin overview's Live Dashboard button.
   LiveDashboard: undefined;
+  MyTeam: undefined;
 };
 
 const AuthStack = createNativeStackNavigator<RootStackParamList>();
@@ -134,6 +136,7 @@ function AppNavigator() {
       <AppStack.Screen name="AIAssistant" component={withScreenContainer(AIAssistantScreen)} />
       <AppStack.Screen name="ModelPartProduction" component={withScreenContainer(ModelPartProductionScreen)} />
       <AppStack.Screen name="LiveDashboard" component={withScreenContainer(LiveDashboardScreen)} />
+      <AppStack.Screen name="MyTeam" component={withScreenContainer(MyTeamScreen)} />
     </AppStack.Navigator>
   );
 }

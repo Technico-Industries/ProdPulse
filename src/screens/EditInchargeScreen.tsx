@@ -18,7 +18,7 @@ import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { sendSupervisorPasswordReset } from '../services/firebaseAdmin';
 import { useAuthStore } from '../stores/authStore';
-import { PLANTS, ASSIGN_ROLES } from '../constants/lineOptions';
+import { PLANTS, WORKSHOPS, ASSIGN_ROLES } from '../constants/lineOptions';
 
 function ChipSelector({
   label,
@@ -64,6 +64,7 @@ export default function EditInchargeScreen() {
   const [employeeCode, setEmployeeCode] = useState('');
   const [email, setEmail] = useState('');
   const [plant, setPlant] = useState<string | null>(null);
+  const [workshop, setWorkshop] = useState<string | null>(null);
   const [assign, setAssign] = useState<string | null>(null);
   const [active, setActive] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -80,6 +81,7 @@ export default function EditInchargeScreen() {
           setEmployeeCode(data.employeeCode ?? '');
           setEmail(data.email ?? '');
           setPlant(data.plant ?? null);
+          setWorkshop(data.workshop ?? null);
           setAssign(data.assign ?? null);
           setActive(data.active !== false);
         } else {
@@ -102,6 +104,10 @@ export default function EditInchargeScreen() {
       setFormError('Select a plant.');
       return;
     }
+    if (!workshop) {
+      setFormError('Select a workshop.');
+      return;
+    }
     if (!assign) {
       setFormError('Select what this incharge is assigned as.');
       return;
@@ -113,6 +119,7 @@ export default function EditInchargeScreen() {
         name: name.trim(),
         employeeCode: employeeCode.trim(),
         plant,
+        workshop,
         assign,
         active,
         updatedBy: currentUser?.uid ?? null,
@@ -233,6 +240,7 @@ export default function EditInchargeScreen() {
           </View>
 
           <ChipSelector label="PLANT" options={PLANTS} value={plant} onChange={setPlant} />
+          <ChipSelector label="WORKSHOP" options={WORKSHOPS} value={workshop} onChange={setWorkshop} />
           <ChipSelector label="ASSIGN AS" options={ASSIGN_ROLES} value={assign} onChange={setAssign} />
 
           <View style={styles.divider} />
