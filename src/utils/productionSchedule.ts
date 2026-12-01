@@ -206,7 +206,7 @@ function normalizeLabel(v: unknown) {
 }
 
 // The schedule a line / session runs on, from its plant and workshop.
-// Only Bawal 1 → Welding has its own schedule ("Bawal 1", "Bawal - 1",
+// Bawal 1 → Welding (and Press Shop, which shares it) has its own schedule ("Bawal 1", "Bawal - 1",
 // "Welding", "Welding Shop" all match); everything else keeps Assembly's,
 // as before. A stored `scheduleProfile` id on a session wins when present.
 export function scheduleProfileFor(src: {
@@ -219,6 +219,9 @@ export function scheduleProfileFor(src: {
   const plant = normalizeLabel(src?.plant);
   const workshop = normalizeLabel(src?.workshop);
   if (plant === 'bawal1' && workshop.includes('welding')) return WELDING_SCHEDULE;
+  // Press Shop runs Welding's shifts, slots and breaks (Shift A 7:00 AM –
+  // 3:30 PM, Shift B 7:00 PM – 3:30 AM, OT after) in every plant.
+  if (workshop.includes('press')) return WELDING_SCHEDULE;
   return ASSEMBLY_SCHEDULE;
 }
 

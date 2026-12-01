@@ -61,7 +61,6 @@ test('Assembly Shift A keeps 7:00–3:30, lunch 12:15–12:45', () => {
 test('lines of other plants / workshops resolve to Assembly', () => {
   assert.equal(scheduleProfileFor({ plant: 'Bawal 1', workshop: 'Assembly Shop' }), ASSEMBLY_SCHEDULE);
   assert.equal(scheduleProfileFor({ plant: 'Bawal 2', workshop: 'Welding Shop' }), ASSEMBLY_SCHEDULE);
-  assert.equal(scheduleProfileFor({ plant: 'Bawal 1', workshop: 'Press Shop' }), ASSEMBLY_SCHEDULE);
   assert.equal(scheduleProfileFor({ plant: null, workshop: null }), ASSEMBLY_SCHEDULE);
   assert.equal(scheduleProfileFor(null), ASSEMBLY_SCHEDULE);
 });
@@ -70,6 +69,9 @@ test('Bawal 1 → Welding resolves to the Welding profile (label variants)', () 
   assert.equal(scheduleProfileFor({ plant: 'Bawal 1', workshop: 'Welding Shop' }), W);
   assert.equal(scheduleProfileFor({ plant: 'Bawal - 1', workshop: 'Welding' }), W);
   assert.equal(scheduleProfileFor({ plant: 'bawal1', workshop: 'WELDING SHOP' }), W);
+  // Press Shop shares Welding's schedule in every plant.
+  assert.equal(scheduleProfileFor({ plant: 'Bawal 1', workshop: 'Press Shop' }), W);
+  assert.equal(scheduleProfileFor({ plant: 'Bawal 2', workshop: 'Press Shop' }), W);
 });
 
 console.log('Welding Shift A');

@@ -10,6 +10,10 @@ export function isWeldingWorkshop(w: string | null | undefined) {
   return !!w && w.toLowerCase().includes('welding');
 }
 
+export function isPressWorkshop(w: string | null | undefined) {
+  return !!w && w.toLowerCase().includes('press');
+}
+
 // Workshops whose screens show a Division picker (Assembly as before, plus Welding).
 export function workshopHasDivisions(w: string | null | undefined) {
   return !!w && (w.toLowerCase().includes('assembly') || isWeldingWorkshop(w));

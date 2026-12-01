@@ -24,7 +24,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { useAuthStore } from '../stores/authStore';
-import { PLANTS, WORKSHOPS, divisionsForWorkshop } from '../constants/lineOptions';
+import { PLANTS, WORKSHOPS, divisionsForWorkshop, isPressWorkshop } from '../constants/lineOptions';
 
 interface PartRow {
   id: string;
@@ -82,6 +82,9 @@ export default function RegisterLineScreen() {
   const [division, setDivision] = useState<string | null>(null);
   const [lineName, setLineName] = useState('');
   const [parts, setParts] = useState<PartRow[]>([{ id: makeId(), name: '', cycleTime: '' }]);
+  // Press Shop lines have no division and no parts — just one line-level cycle time.
+  const [lineCycleTime, setLineCycleTime] = useState('');
+  const isPress = isPressWorkshop(workshop);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -96,6 +99,8 @@ export default function RegisterLineScreen() {
           setWorkshop(data.workshop ?? null);
           setDivision(data.division ?? null);
           setLineName(data.lineName ?? '');
+          const lineCycle = data.cycleTimeSeconds ?? data.parts?.[0]?.cycleTimeSeconds;
+          if (lineCycle != null) setLineCycleTime(String(lineCycle));
           if (Array.isArray(data.parts) && data.parts.length > 0) {
             setParts(
               data.parts.map((p: any) => ({
@@ -131,6 +136,12 @@ export default function RegisterLineScreen() {
   const validate = (): string | null => {
     if (!plant) return 'Select a plant.';
     if (!workshop) return 'Select a workshop.';
+    if (isPress) {
+      if (!lineName.trim()) return 'Line name is required.';
+      const t = Number(lineCycleTime);
+      if (!lineCycleTime.trim() || isNaN(t) || t <= 0) return 'Enter a valid cycle time.';
+      return null;
+    }
     if (!division) return 'Select a division.';
     if (!lineName.trim()) return 'Line name is required.';
     const cleanParts = parts.filter((p) => p.name.trim() || p.cycleTime.trim());
@@ -154,17 +165,25 @@ export default function RegisterLineScreen() {
     setFormError(null);
     setSubmitting(true);
     try {
-      const cleanParts = parts
-        .filter((p) => p.name.trim())
-        .map((p) => ({ name: p.name.trim(), cycleTimeSeconds: Number(p.cycleTime) }));
+      // Press lines keep one implicit part (named after the line) so production
+      // recording and reports, which read parts[i].cycleTimeSeconds, keep working.
+      const cleanParts = isPress
+        ? [{ name: lineName.trim(), cycleTimeSeconds: Number(lineCycleTime) }]
+        : parts
+            .filter((p) => p.name.trim())
+            .map((p) => ({ name: p.name.trim(), cycleTimeSeconds: Number(p.cycleTime) }));
+      const lineFields = {
+        plant,
+        workshop,
+        division: isPress ? null : division,
+        lineName: lineName.trim(),
+        parts: cleanParts,
+        cycleTimeSeconds: isPress ? Number(lineCycleTime) : null,
+      };
 
       if (isEditMode) {
         await updateDoc(doc(db, 'productionLines', lineId!), {
-          plant,
-          workshop,
-          division,
-          lineName: lineName.trim(),
-          parts: cleanParts,
+          ...lineFields,
           updatedBy: user?.uid ?? null,
           updatedAt: serverTimestamp(),
         });
@@ -173,11 +192,7 @@ export default function RegisterLineScreen() {
         ]);
       } else {
         await addDoc(collection(db, 'productionLines'), {
-          plant,
-          workshop,
-          division,
-          lineName: lineName.trim(),
-          parts: cleanParts,
+          ...lineFields,
           createdBy: user?.uid ?? null,
           createdAt: serverTimestamp(),
         });
@@ -227,7 +242,9 @@ export default function RegisterLineScreen() {
               if (division && !divisionsForWorkshop(w).includes(division)) setDivision(null);
             }}
           />
-          <ChipSelector label="DIVISION" options={divisionsForWorkshop(workshop)} value={division} onChange={setDivision} />
+          {!isPress && (
+            <ChipSelector label="DIVISION" options={divisionsForWorkshop(workshop)} value={division} onChange={setDivision} />
+          )}
 
           <View style={styles.field}>
             <Text style={styles.label}>LINE NAME</Text>
@@ -240,6 +257,20 @@ export default function RegisterLineScreen() {
             />
           </View>
 
+          {isPress ? (
+            <View style={styles.field}>
+              <Text style={styles.label}>CYCLE TIME (SEC)</Text>
+              <TextInput
+                style={styles.input}
+                value={lineCycleTime}
+                onChangeText={setLineCycleTime}
+                placeholder="e.g. 20"
+                placeholderTextColor="#5C6670"
+                keyboardType="decimal-pad"
+              />
+            </View>
+          ) : (
+          <>
           <View style={styles.divider} />
 
           <View style={styles.partsHeader}>
@@ -286,6 +317,8 @@ export default function RegisterLineScreen() {
               </View>
             </View>
           ))}
+          </>
+          )}
 
           {formError && (
             <View style={styles.errorBox}>

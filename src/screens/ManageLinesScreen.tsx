@@ -16,7 +16,7 @@ import WebRefreshButton from '../components/WebRefreshButton';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { collection, getDocs, orderBy, query, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../services/firebase';
-import { WORKSHOPS, divisionsForWorkshop } from '../constants/lineOptions';
+import { WORKSHOPS, divisionsForWorkshop, isPressWorkshop } from '../constants/lineOptions';
 
 interface LineItem {
   id: string;
@@ -25,6 +25,8 @@ interface LineItem {
   division: string;
   lineName: string;
   partCount: number;
+  isPress: boolean;
+  cycleTimeSeconds: number | null;
 }
 
 export default function ManageLinesScreen() {
@@ -52,6 +54,8 @@ export default function ManageLinesScreen() {
             division: data.division ?? '—',
             lineName: data.lineName ?? '—',
             partCount: Array.isArray(data.parts) ? data.parts.length : 0,
+            isPress: isPressWorkshop(data.workshop),
+            cycleTimeSeconds: Number(data.cycleTimeSeconds ?? data.parts?.[0]?.cycleTimeSeconds) || null,
           };
         })
       );
@@ -179,7 +183,8 @@ export default function ManageLinesScreen() {
                   onPress={() => {
                     const next = selected ? null : w;
                     setFilterWorkshop(next);
-                    if (filterDivision && !divisionsForWorkshop(next).includes(filterDivision)) setFilterDivision(null);
+                    // Press Shop lines have no division.
+                    if (filterDivision && (isPressWorkshop(next) || !divisionsForWorkshop(next).includes(filterDivision))) setFilterDivision(null);
                   }}
                   style={[styles.chip, selected && styles.chipSelected]}
                 >
@@ -190,6 +195,7 @@ export default function ManageLinesScreen() {
           </View>
         </View>
 
+        {!isPressWorkshop(filterWorkshop) && (
         <View style={styles.filterGroup}>
           <Text style={styles.filterLabel}>DIVISION</Text>
           <View style={styles.chipRow}>
@@ -213,6 +219,7 @@ export default function ManageLinesScreen() {
             })}
           </View>
         </View>
+        )}
 
         {hasActiveFilters && (
           <Pressable onPress={clearFilters} style={styles.clearFiltersButton} hitSlop={8}>
@@ -271,10 +278,12 @@ export default function ManageLinesScreen() {
                 <View style={{ flex: 1 }}>
                   <Text style={styles.cardTitle}>{item.lineName}</Text>
                   <Text style={styles.cardSubtitle}>
-                    {item.plant} · {item.workshop} · {item.division}
+                    {item.isPress ? `${item.plant} · ${item.workshop}` : `${item.plant} · ${item.workshop} · ${item.division}`}
                   </Text>
                   <Text style={styles.cardMeta}>
-                    {item.partCount} part{item.partCount === 1 ? '' : 's'}
+                    {item.isPress
+                      ? `Cycle time ${item.cycleTimeSeconds ?? '—'}s`
+                      : `${item.partCount} part${item.partCount === 1 ? '' : 's'}`}
                   </Text>
                 </View>
                 <Ionicons name="chevron-forward" size={20} color="#5C6670" />

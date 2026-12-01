@@ -96,7 +96,7 @@ import {
   resolveSessionProductionDate,
   timestampToMillis,
 } from '../utils/productionDay';
-import { PLANTS, WORKSHOPS, divisionsForWorkshop, workshopHasDivisions } from '../constants/lineOptions';
+import { PLANTS, WORKSHOPS, divisionsForWorkshop, workshopHasDivisions, isPressWorkshop } from '../constants/lineOptions';
 import {
   ASSEMBLY_SCHEDULE,
   LUNCH_BREAK,
@@ -938,6 +938,9 @@ export default function RecordProductionScreen() {
     [schedulePlant, scheduleWorkshop]
   );
   const shiftSch = shiftSchedule(selectedShift, scheduleProfile);
+  // Press Shop lines have no division and no parts: one line-level cycle
+  // time, stored as the line's single implicit part (index 0).
+  const isPressLine = isPressWorkshop(scheduleWorkshop);
 
   // Setup only: when the chosen line moves to a workshop with a different
   // schedule (Assembly ↔ Welding), re-default the shift that may be started
@@ -4080,8 +4083,16 @@ export default function RecordProductionScreen() {
             />
           )}
 
-          {/* PART */}
-          {selectedLine?.parts?.length ? (
+          {/* PART — Press lines have none (their single implicit part is used) */}
+          {selectedLine && isPressLine ? (
+            <PickerBox
+              label="Cycle Time"
+              value={`${selectedLine.parts?.[0]?.cycleTimeSeconds ?? 0}s`}
+              placeholder="—"
+              disabled
+              onPress={() => {}}
+            />
+          ) : selectedLine?.parts?.length ? (
             <PickerBox
               label="Part / Model"
               value={selectedLine.parts[selectedPartIndex] ? `${selectedLine.parts[selectedPartIndex].name} · ${selectedLine.parts[selectedPartIndex].cycleTimeSeconds}s` : null}
@@ -4373,7 +4384,9 @@ export default function RecordProductionScreen() {
           </Text>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <Text style={[styles.sessionInfoText, { flexShrink: 1 }]} numberOfLines={2}>
-              Part: {selectedLine?.parts?.[currentActivePartIndex]?.name ?? '—'}
+              {isPressLine
+                ? `Cycle time: ${selectedLine?.parts?.[0]?.cycleTimeSeconds ?? '—'}s`
+                : `Part: ${selectedLine?.parts?.[currentActivePartIndex]?.name ?? '—'}`}
             </Text>
             {/* OT editable during active session */}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -4392,7 +4405,8 @@ export default function RecordProductionScreen() {
           </View>
         </View>
 
-        {/* Changeover manager */}
+        {/* Changeover manager — part changeovers don't apply to Press lines */}
+        {!isPressLine && (
         <View style={{ marginBottom: 12 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
             <Text style={styles.sectionLabel}>CHANGEOVERS</Text>
@@ -4417,6 +4431,7 @@ export default function RecordProductionScreen() {
             </View>
           ))}
         </View>
+        )}
 
         <Text style={styles.sectionLabel}>HOURLY SLOTS</Text>
 
