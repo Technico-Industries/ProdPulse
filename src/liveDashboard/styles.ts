@@ -38,6 +38,11 @@ export const LIVE_DASHBOARD_CSS = `
 .ld-brand__scope { color: var(--muted); font-size: 1.05em; margin-top: 0.1em; }
 .ld-header__right { display: flex; align-items: center; gap: 1.1em; }
 .ld-updated { color: var(--muted); font-size: 1em; }
+.ld-filters { display: flex; align-items: center; gap: 0.6em; }
+.ld-select { font: inherit; font-size: 1em; color: var(--text); background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 0.5em; padding: 0.45em 0.7em; cursor: pointer; }
+.ld-select:hover, .ld-select:focus { border-color: var(--good); outline: none; }
+.ld-select.is-set { border-color: var(--good); color: var(--good); }
 .ld-live { display: inline-flex; align-items: center; gap: 0.5em; font-weight: 800; letter-spacing: 0.12em; font-size: 0.95em;
   padding: 0.38em 0.9em; border-radius: 999px; border: 1px solid var(--border-strong); color: var(--text-2); }
 .ld-live i { position: relative; width: 0.7em; height: 0.7em; border-radius: 50%; background: var(--muted); }

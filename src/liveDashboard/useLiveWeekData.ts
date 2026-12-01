@@ -20,7 +20,7 @@
 // The 7-day window follows the 06:30 production-day cutover.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { collection, getDocs, onSnapshot, query, where, Timestamp, QuerySnapshot, DocumentData } from 'firebase/firestore';
+import { collection, getDocs, onSnapshot, query, where, Timestamp, QuerySnapshot, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { ENDED_SESSIONS_COLLECTION } from '../utils/endProduction';
 import {
@@ -76,6 +76,16 @@ export interface LiveWeekData {
 
 const RETRY_MS = 15_000;
 
+// Plant / workshop the TV shows. null = all.
+export interface LiveFilter {
+  plant: string | null;
+  workshop: string | null;
+}
+
+const norm = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+type Doc = QueryDocumentSnapshot<DocumentData>;
+
 const EMPTY: Record<SourceName, SourceState> = {
   records: { snap: null, error: null },
   legacyRecords: { snap: null, error: null },
@@ -94,7 +104,7 @@ function useClock(intervalMs: number) {
   return now;
 }
 
-export function useLiveWeekData(): LiveWeekData {
+export function useLiveWeekData(filter: LiveFilter = { plant: null, workshop: null }): LiveWeekData {
   // 30 s tick: running stops count up, and the window moves at 06:30.
   const nowMs = useClock(30_000);
   const todayKey = productionDayKeyFor(nowMs);
@@ -109,6 +119,7 @@ export function useLiveWeekData(): LiveWeekData {
   const [lastUpdateMs, setLastUpdateMs] = useState<number | null>(null);
   const [partsByLine, setPartsByLine] = useState<LinePartsLookup>({});
   const [storedLineNames, setStoredLineNames] = useState<Record<string, string>>({});
+  const [lineLocation, setLineLocation] = useState<Record<string, { plant: unknown; workshop: unknown }> | null>(null);
 
   // Part names per line (the same aliases RunningLinesScreen reads), once.
   useEffect(() => {
@@ -118,6 +129,7 @@ export function useLiveWeekData(): LiveWeekData {
         if (cancelled) return;
         const map: LinePartsLookup = {};
         const names: Record<string, string> = {};
+        const loc: Record<string, { plant: unknown; workshop: unknown }> = {};
         snap.docs.forEach((d) => {
           const data: any = d.data();
           const name = data.lineName ?? data.name;
@@ -127,11 +139,17 @@ export function useLiveWeekData(): LiveWeekData {
             Array.isArray(data.models) && data.models.length ? data.models :
             Array.isArray(data.partsList) ? data.partsList : [];
           map[d.id] = parts.map((p: any) => ({ name: p?.name ?? p?.partName ?? '' }));
+          loc[d.id] = { plant: data.plant ?? data.location ?? null, workshop: data.workshop ?? data.shop ?? null };
         });
         setPartsByLine(map);
         setStoredLineNames(names);
+        setLineLocation(loc);
       })
-      .catch((e) => console.warn('[LiveDashboard] productionLines read failed', e));
+      .catch((e) => {
+        console.warn('[LiveDashboard] productionLines read failed', e);
+        // Filter on each document's own plant / workshop instead.
+        if (!cancelled) setLineLocation({});
+      });
     return () => {
       cancelled = true;
     };
@@ -183,57 +201,88 @@ export function useLiveWeekData(): LiveWeekData {
     };
   }, [fromKey, todayKey, rejQueryFrom, rejTo, attempt]);
 
+  // Each document's line → that line's plant / workshop (productionLines),
+  // falling back to the plant / workshop the document itself carries (a
+  // deleted line). Workshop matches the way Record Production filters lines.
+  const { plant: fPlant, workshop: fWorkshop } = filter;
+  const filtering = !!(fPlant || fWorkshop);
+  const docs = useMemo(() => {
+    const keep = (d: Doc) => {
+      const data = d.data();
+      const line = lineLocation?.[data.lineId ?? d.id];
+      const plant = line?.plant ?? data.plant ?? data.location;
+      const workshop = line?.workshop ?? data.workshop ?? data.shop;
+      if (fPlant && norm(plant) !== norm(fPlant)) return false;
+      if (fWorkshop && !norm(workshop).includes(norm(fWorkshop))) return false;
+      return true;
+    };
+    const pick = (name: SourceName): Doc[] | null => {
+      const snap = sources[name].snap;
+      // A filter waits for the line list, so it never shows unfiltered figures.
+      if (!snap || (filtering && !lineLocation)) return null;
+      return filtering ? snap.docs.filter(keep) : snap.docs;
+    };
+    return {
+      records: pick('records'),
+      legacyRecords: pick('legacyRecords'),
+      activeSessions: pick('activeSessions'),
+      endedSessions: pick('endedSessions'),
+      shiftSummaries: pick('shiftSummaries'),
+      rejectionRecords: pick('rejectionRecords'),
+    };
+  }, [sources, lineLocation, fPlant, fWorkshop, filtering]);
+
   const records = useMemo<DashboardRecord[] | null>(() => {
-    const a = sources.records.snap;
-    const b = sources.legacyRecords.snap;
+    const a = docs.records;
+    const b = docs.legacyRecords;
     if (!a || !b) return null;
-    const rows = (snap: QuerySnapshot<DocumentData>): StoredRecordRow<DashboardRecord>[] =>
-      snap.docs.map((d) => {
+    const rows = (list: Doc[]): StoredRecordRow<DashboardRecord>[] =>
+      list.map((d) => {
         const data = d.data();
         const createdAtMs = timestampToMillis(data.createdAt);
         return { id: d.id, shift: data.shift ?? 'A', productionDate: data.productionDate, createdAtMs, doc: toDashboardRecord(d.id, data, createdAtMs) };
       });
     return selectRecordsInProductionRange([rows(a), rows(b)], fromKey, todayKey);
-  }, [sources.records.snap, sources.legacyRecords.snap, fromKey, todayKey]);
+  }, [docs.records, docs.legacyRecords, fromKey, todayKey]);
 
   const week = useMemo<WeekSummary | null>(() => {
     if (!records) return null;
-    const sessions = (snap: QuerySnapshot<DocumentData> | null) =>
-      (snap?.docs ?? []).map((d) => sessionSourceFromDoc(d.id, d.data())).filter((s): s is DowntimeSessionSource => !!s);
-    const summaries = (sources.shiftSummaries.snap?.docs ?? [])
+    const sessions = (list: Doc[] | null) =>
+      (list ?? []).map((d) => sessionSourceFromDoc(d.id, d.data())).filter((s): s is DowntimeSessionSource => !!s);
+    const summaries = (docs.shiftSummaries ?? [])
       .map((d) => summarySourceFromDoc(d.data()))
       .filter((s): s is DowntimeSummarySource => !!s);
     return buildWeekSummary({
       todayKey,
       records,
-      activeSessions: sessions(sources.activeSessions.snap),
-      endedSessions: sessions(sources.endedSessions.snap),
+      activeSessions: sessions(docs.activeSessions),
+      endedSessions: sessions(docs.endedSessions),
       shiftSummaries: summaries,
       nowMs,
     });
-  }, [records, sources.activeSessions.snap, sources.endedSessions.snap, sources.shiftSummaries.snap, todayKey, nowMs]);
+  }, [records, docs.activeSessions, docs.endedSessions, docs.shiftSummaries, todayKey, nowMs]);
 
   const recordError = sources.records.error ?? sources.legacyRecords.error;
   const status: LiveStatus = recordError && !records ? 'error' : week ? 'ready' : 'loading';
   const failedSources = (['activeSessions', 'endedSessions', 'shiftSummaries', 'rejectionRecords'] as SourceName[]).filter((n) => sources[n].error);
 
   const live = useMemo(
-    () => (sources.activeSessions.snap ? stoppedLines(sources.activeSessions.snap.docs.map((d) => ({ id: d.id, data: d.data() }))) : null),
-    [sources.activeSessions.snap]
+    () => (docs.activeSessions ? stoppedLines(docs.activeSessions.map((d) => ({ id: d.id, data: d.data() }))) : null),
+    [docs.activeSessions]
   );
   const rejections = useMemo(
-    () => (sources.rejectionRecords.snap
-      ? rejectionTypes(sources.rejectionRecords.snap.docs.map((d) => ({ data: d.data() })).filter(({ data }) => !(typeof data.date === 'string' && data.date < rejFrom)))
+    () => (docs.rejectionRecords
+      ? rejectionTypes(docs.rejectionRecords.map((d) => ({ data: d.data() })).filter(({ data }) => !(typeof data.date === 'string' && data.date < rejFrom)))
       : null),
-    [sources.rejectionRecords.snap, rejFrom]
+    [docs.rejectionRecords, rejFrom]
   );
   const rejectionDays = useMemo(
-    () => (sources.rejectionRecords.snap ? rejectionsPerDay(sources.rejectionRecords.snap.docs.map((d) => ({ data: d.data() })), dashboardDays(todayKey)) : null),
-    [sources.rejectionRecords.snap, todayKey]
+    () => (docs.rejectionRecords ? rejectionsPerDay(docs.rejectionRecords.map((d) => ({ data: d.data() })), dashboardDays(todayKey)) : null),
+    [docs.rejectionRecords, todayKey]
   );
   const rejectionEntries = useMemo(
-    () => (sources.rejectionRecords.snap ? sources.rejectionRecords.snap.docs.map((d) => toRejectionEntry(d.data())) : null),
-    [sources.rejectionRecords.snap]
+    () => (docs.rejectionRecords ? docs.rejectionRecords.map((d) => toRejectionEntry(d.data())) : null),
+    [docs.rejectionRecords]
   );
   // productionLines names, then any name a live session or rejection entry carries.
   const lineNames = useMemo(() => {
@@ -248,15 +297,15 @@ export function useLiveWeekData(): LiveWeekData {
   const reconnecting = Object.values(sources).some((s) => s.snap?.metadata.fromCache) || !!recordError;
 
   const lines = useMemo<LiveLine[] | null>(() => {
-    if (!sources.activeSessions.snap || !sources.records.snap || !week) return null;
+    if (!docs.activeSessions || !docs.records || !week) return null;
     return liveLines({
-      sessions: sources.activeSessions.snap.docs.map((d) => ({ id: d.id, data: d.data() })),
-      records: sources.records.snap.docs.map((d) => toRunningRecord(d.id, d.data())),
+      sessions: docs.activeSessions.map((d) => ({ id: d.id, data: d.data() })),
+      records: docs.records.map((d) => toRunningRecord(d.id, d.data())),
       partsByLine,
       downtimeBySession: week.downtimeBySession,
       nowMs,
     });
-  }, [sources.activeSessions.snap, sources.records.snap, partsByLine, week, nowMs]);
+  }, [docs.activeSessions, docs.records, partsByLine, week, nowMs]);
 
   return {
     lines,

@@ -7,7 +7,8 @@
 // charts.tsx animates the transitions between live updates.
 
 import React, { useCallback, useEffect, useState } from 'react';
-import type { LiveWeekData } from './useLiveWeekData';
+import type { LiveFilter, LiveWeekData } from './useLiveWeekData';
+import { PLANTS, WORKSHOPS } from '../constants/lineOptions';
 import {
   AnimatedNumber, BarChart, DayPoint, Gauge, LineTrendChart, PlanActualChart, ReasonBars, RejectionTypeBars, RotatingPanel,
   Sparkline, StoppedLinesBoard, TrendChart, fmtInt, fmtMinutes, fmtPct, openProps, useFlash,
@@ -64,6 +65,28 @@ function FullscreenButton() {
         {on ? <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /> : <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />}
       </svg>
     </button>
+  );
+}
+
+// Plant / workshop pickers in the header. "All" clears that filter.
+function FilterSelects({ filter, onChange }: { filter: LiveFilter; onChange: (f: LiveFilter) => void }) {
+  const select = (label: string, key: keyof LiveFilter, options: string[]) => (
+    <select
+      className={`ld-select${filter[key] ? ' is-set' : ''}`}
+      aria-label={label}
+      title={label}
+      value={filter[key] ?? ''}
+      onChange={(e) => onChange({ ...filter, [key]: e.target.value || null })}
+    >
+      <option value="">All {label.toLowerCase()}s</option>
+      {options.map((o) => <option key={o} value={o}>{o}</option>)}
+    </select>
+  );
+  return (
+    <div className="ld-filters">
+      {select('Plant', 'plant', PLANTS)}
+      {select('Workshop', 'workshop', WORKSHOPS)}
+    </div>
   );
 }
 
@@ -140,7 +163,12 @@ function StateScreen({ tone, title, body, spinner }: { tone: 'neutral' | 'critic
   );
 }
 
-export default function LiveDashboardView({ data, deniedMessage }: { data: LiveWeekData | null; deniedMessage?: string }) {
+export default function LiveDashboardView({ data, deniedMessage, filter, onFilterChange }: {
+  data: LiveWeekData | null; deniedMessage?: string; filter?: LiveFilter; onFilterChange?: (f: LiveFilter) => void;
+}) {
+  const scopeLabel = filter && (filter.plant || filter.workshop)
+    ? [filter.plant, filter.workshop].filter(Boolean).join(' · ')
+    : 'All lines';
   const week = data?.week ?? null;
   const [page, setPage] = useState(0);
   const [detail, setDetail] = useState<DetailKey | null>(null);
@@ -389,7 +417,7 @@ export default function LiveDashboardView({ data, deniedMessage }: { data: LiveW
           <div>
             <div className="ld-brand__name">ProdPulse <span>Live Production</span></div>
             <div className="ld-brand__scope">
-              All lines{data ? ` · ${dayLabel(data.fromKey, { day: '2-digit', month: 'short' })} – ${dayLabel(data.todayKey, { day: '2-digit', month: 'short', year: 'numeric' })}` : ''}
+              {scopeLabel}{data ? ` · ${dayLabel(data.fromKey, { day: '2-digit', month: 'short' })} – ${dayLabel(data.todayKey, { day: '2-digit', month: 'short', year: 'numeric' })}` : ''}
             </div>
           </div>
         </div>
@@ -403,6 +431,7 @@ export default function LiveDashboardView({ data, deniedMessage }: { data: LiveW
           </nav>
         ) : null}
         <div className="ld-header__right">
+          {filter && onFilterChange && !deniedMessage ? <FilterSelects filter={filter} onChange={onFilterChange} /> : null}
           {data?.lastUpdateMs ? <span className="ld-updated">Updated {clock(data.lastUpdateMs)}</span> : null}
           <span className={`ld-live ${live ? 'ld-live--on' : data?.reconnecting ? 'ld-live--off' : ''}`}>
             <i aria-hidden="true" />{live ? 'LIVE' : data?.reconnecting ? 'RECONNECTING' : 'CONNECTING'}
