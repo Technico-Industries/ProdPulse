@@ -419,6 +419,22 @@ const LOSS_REASONS: { code: string; label: string }[] = [
   { code: 'K', label: 'Others' },
 ];
 
+// Press Shop's own shortfall reasons.
+const PRESS_LOSS_REASONS: { code: string; label: string }[] = [
+  { code: 'A', label: 'Late start' },
+  { code: 'B', label: 'Early stop' },
+  { code: 'C', label: 'Idle time' },
+  { code: 'D', label: 'Tool breakdown' },
+  { code: 'E', label: 'Machine breakdown' },
+  { code: 'F', label: 'Change over' },
+  { code: 'G', label: 'Material shortage' },
+  { code: 'H', label: 'Others' },
+];
+
+// The "Others" reason, which takes a free-text note.
+const isOthersReason = (list: { code: string; label: string }[], code: string | null) =>
+  !!code && list.find((r) => r.code === code)?.label === 'Others';
+
 interface LossReason {
   code: string;
   label: string;
@@ -941,6 +957,7 @@ export default function RecordProductionScreen() {
   // Press Shop lines have no division and no parts: one line-level cycle
   // time, stored as the line's single implicit part (index 0).
   const isPressLine = isPressWorkshop(scheduleWorkshop);
+  const lossReasons = isPressLine ? PRESS_LOSS_REASONS : LOSS_REASONS;
 
   // Setup only: when the chosen line moves to a workshop with a different
   // schedule (Assembly ↔ Welding), re-default the shift that may be started
@@ -3642,11 +3659,12 @@ export default function RecordProductionScreen() {
       Alert.alert('Select reason', 'Choose a reason for the shortfall first.');
       return;
     }
-    const meta = LOSS_REASONS.find((r) => r.code === lossModalCode);
+    const meta = lossReasons.find((r) => r.code === lossModalCode);
+    const others = isOthersReason(lossReasons, lossModalCode);
     const key = lossModalKey;
     const next = {
       ...lossReasonBySlotRef.current,
-      [key]: { code: lossModalCode, label: meta?.label ?? lossModalCode, note: lossModalCode === 'K' ? lossModalNote.trim() : undefined },
+      [key]: { code: lossModalCode, label: meta?.label ?? lossModalCode, note: others ? lossModalNote.trim() : undefined },
     };
     lossReasonBySlotRef.current = next;
     setLossReasonBySlot(next);
@@ -4925,12 +4943,12 @@ export default function RecordProductionScreen() {
             <Text style={styles.modalTitle}>Reason for Part Loss</Text>
             <Text style={styles.modalLabel}>Shortfall of {lossModalAmount} pc{lossModalAmount === 1 ? '' : 's'} vs. expected for this slot — pick the cause.</Text>
             <ScrollView contentContainerStyle={styles.modalScroll}>
-              {LOSS_REASONS.map((r) => (
+              {lossReasons.map((r) => (
                 <Pressable key={r.code} onPress={() => setLossModalCode(r.code)} style={[styles.modalPartRow, lossModalCode === r.code && styles.modalPartRowSelected]}>
                   <Text style={[styles.modalPartText, lossModalCode === r.code && styles.modalPartTextSelected]}>{r.code}. {r.label}</Text>
                 </Pressable>
               ))}
-              {lossModalCode === 'K' && (
+              {isOthersReason(lossReasons, lossModalCode) && (
                 <TextInput
                   style={[styles.input, { marginTop: 4 }]}
                   placeholder="Describe the reason…"

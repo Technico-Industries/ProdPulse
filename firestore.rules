@@ -1,0 +1,82 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Roles ─────────────────────────────────────────────────────────────
+    // Mirrors resolveProfile() in src/stores/authStore.ts:
+    //   users/{uid}.role == 'admin'      -> admin
+    //   anything else / no profile doc   -> supervisor
+    //   users/{uid}.active == false      -> deactivated (neither role)
+    function signedIn() {
+      return request.auth != null;
+    }
+    function profilePath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+    function profile() {
+      return exists(profilePath()) ? get(profilePath()).data : {};
+    }
+    function isActive() {
+      return signedIn() && profile().get('active', true) != false;
+    }
+    function isAdmin() {
+      return isActive() && profile().get('role', 'supervisor') == 'admin';
+    }
+    function isSupervisor() {
+      return isActive() && profile().get('role', 'supervisor') != 'admin';
+    }
+
+    // ── Everything else: unchanged behaviour ───────────────────────────────
+    // Was `match /{document=**}`. Rules are OR'd, so the catch-all must skip the
+    // collections below or their stricter rules would have no effect.
+    match /{collection}/{document=**} {
+      allow read, write: if signedIn()
+        && !(collection in ['users', 'childRejections', 'childParts']);
+    }
+
+    // ── User profiles ──────────────────────────────────────────────────────
+    // Roles live here, so only admins may write (Register / Edit Incharge are
+    // the only writers in the app). Any signed-in user can read: My Team lists
+    // teammates and every screen reads its own profile.
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // ── Child-part master list ─────────────────────────────────────────────
+    // The import script uses the Admin SDK and bypasses these rules.
+    match /childParts/{partNo} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // ── Child-part rejections ──────────────────────────────────────────────
+    // id = {plant}|{process}|{YYYY-MM-DD}|{shift}
+    match /childRejections/{docId} {
+      function validKeys(d) {
+        return d.keys().hasOnly(['plant', 'process', 'productionDate', 'shift',
+                                 'items', 'total', 'updatedBy', 'updatedAt']);
+      }
+      function validShape(d) {
+        return validKeys(d)
+          && d.process in ['plating', 'stamping', 'welding']
+          && d.shift in ['A', 'B']
+          && d.productionDate is string
+          && d.productionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && d.plant is string
+          && d.items is map
+          && d.total is int && d.total >= 0
+          && d.updatedBy == request.auth.uid
+          && d.updatedAt == request.time
+          && docId == d.plant + '|' + d.process + '|' + d.productionDate + '|' + d.shift;
+      }
+
+      allow read: if isSupervisor() || isAdmin();
+      allow create: if isSupervisor() && validShape(request.resource.data);
+      allow update: if isSupervisor() && validShape(request.resource.data)
+        && request.resource.data.diff(resource.data).unchangedKeys()
+             .hasAll(['plant', 'process', 'productionDate', 'shift']);
+      allow delete: if false;
+    }
+  }
+}

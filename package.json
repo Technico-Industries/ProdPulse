@@ -65,7 +65,9 @@
     "test:slot-save-button": "tsx scripts/testSlotSaveButton.ts",
     "test:ai": "tsx functions/test/prodPulseAI.test.ts",
     "test:cors": "tsx functions/test/cors.test.ts",
-    "build": "expo export --platform web"
+    "test:child-rejection": "tsx scripts/testChildRejection.ts",
+    "build": "expo export --platform web",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-technico-rules \"tsx tests/firestore-rules/rules.test.ts\""
   },
   "private": true
 }

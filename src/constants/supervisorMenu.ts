@@ -31,6 +31,14 @@ export const SUPERVISOR_MENU_ITEMS: AdminMenuItem[] = [
     route: 'RecordRejection',
   },
   {
+    key: 'child-rejection-entry',
+    title: 'Child Part Rejection',
+    subtitle: 'Plating / Stamping / Welding rejections per shift',
+    icon: 'layers',
+    accent: '#C76B98',
+    route: 'ChildRejectionEntry',
+  },
+  {
     key: 'material-order',
     title: 'Material Order',
     subtitle: 'Request materials for a line',

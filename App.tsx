@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { NavigationContainer, LinkingOptions } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
@@ -36,6 +36,10 @@ import AIAssistantScreen from './src/screens/AIAssistantScreen';
 import ModelPartProductionScreen from './src/screens/ModelPartProductionScreen';
 import LiveDashboardScreen from './src/screens/LiveDashboardScreen';
 import MyTeamScreen from './src/screens/MyTeamScreen';
+import ChildRejectionEntryScreen from './src/screens/ChildRejectionEntryScreen';
+import ChildRejectionReportScreen from './src/screens/ChildRejectionReportScreen';
+import { withRole } from './src/components/RoleGate';
+import { setOutboxUser } from './src/services/childRejectionOutbox';
 
 
 // Unchanged — every existing route name, kept in one place so both
@@ -73,6 +77,9 @@ export type RootStackParamList = {
   // Web: opened in a new tab by the admin overview's Live Dashboard button.
   LiveDashboard: undefined;
   MyTeam: undefined;
+  // Child-part rejections: entry for supervisors, report for admins.
+  ChildRejectionEntry: undefined;
+  ChildRejectionReport: undefined;
 };
 
 const AuthStack = createNativeStackNavigator<RootStackParamList>();
@@ -91,6 +98,11 @@ function withScreenContainer<P extends object>(ScreenComponent: React.ComponentT
     );
   };
 }
+
+// Role-gated screens, built once (not on every render of the navigator):
+// the wrong role sees "Access denied" even via a typed URL or deep link.
+const ChildRejectionEntryRoute = withScreenContainer(withRole('supervisor', ChildRejectionEntryScreen));
+const ChildRejectionReportRoute = withScreenContainer(withRole('admin', ChildRejectionReportScreen));
 
 const screenOptions = {
   headerShown: false,
@@ -137,6 +149,8 @@ function AppNavigator() {
       <AppStack.Screen name="ModelPartProduction" component={withScreenContainer(ModelPartProductionScreen)} />
       <AppStack.Screen name="LiveDashboard" component={withScreenContainer(LiveDashboardScreen)} />
       <AppStack.Screen name="MyTeam" component={withScreenContainer(MyTeamScreen)} />
+      <AppStack.Screen name="ChildRejectionEntry" component={ChildRejectionEntryRoute} />
+      <AppStack.Screen name="ChildRejectionReport" component={ChildRejectionReportRoute} />
     </AppStack.Navigator>
   );
 }
@@ -152,6 +166,10 @@ function AppNavigator() {
 // is called), this swaps back to AuthNavigator on its own.
 function RootNavigator() {
   const user = useAuthStore((s) => s.user);
+  // The child-rejection outbox syncs only the signed-in user's entries; this
+  // also flushes it on app start and after every sign-in.
+  const uid = user?.uid ?? null;
+  useEffect(() => setOutboxUser(uid), [uid]);
   return user ? <AppNavigator /> : <AuthNavigator />;
 }
 
@@ -196,6 +214,8 @@ const linking: LinkingOptions<RootStackParamList> = {
       AIAssistant: 'ai-assistant',
       ModelPartProduction: 'model-part-production',
       LiveDashboard: 'live-dashboard',
+      ChildRejectionEntry: 'child-rejection-entry',
+      ChildRejectionReport: 'child-rejection-report',
     },
   },
 };

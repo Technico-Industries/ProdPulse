@@ -16,6 +16,7 @@ export interface AuthUser {
   name: string | null;
   role: UserRole;
   assign: string | null; // Supervisor | Technician | Restocker | Quality Control (null for admins)
+  plant: string | null; // users/{uid}.plant, e.g. "Bawal 1" (null if the profile has none)
 }
 
 interface AuthState {
@@ -32,6 +33,7 @@ interface UserProfile {
   active: boolean;
   name: string | null;
   assign: string | null;
+  plant: string | null;
 }
 
 async function resolveProfile(uid: string): Promise<UserProfile | null> {
@@ -39,7 +41,7 @@ async function resolveProfile(uid: string): Promise<UserProfile | null> {
     const snap = await getDoc(doc(db, 'users', uid));
     if (!snap.exists()) {
       // No profile doc -> default to supervisor, active (backward compatible).
-      return { role: 'supervisor', active: true, name: null, assign: null };
+      return { role: 'supervisor', active: true, name: null, assign: null, plant: null };
     }
     const data = snap.data();
     return {
@@ -48,6 +50,7 @@ async function resolveProfile(uid: string): Promise<UserProfile | null> {
       active: data.active !== false,
       name: data.name ?? null,
       assign: data.assign ?? null,
+      plant: typeof data.plant === 'string' && data.plant.trim() ? data.plant : null,
     };
   } catch (err) {
     console.error('[resolveProfile] Firestore read failed for uid', uid, err);
@@ -97,6 +100,7 @@ export const useAuthStore = create<AuthState>((set) => ({
           name: profile?.name ?? null,
           role: profile?.role ?? 'supervisor',
           assign: profile?.assign ?? null,
+          plant: profile?.plant ?? null,
         },
       });
       return true;
@@ -142,6 +146,7 @@ onAuthStateChanged(
           name: profile?.name ?? null,
           role: profile?.role ?? 'supervisor',
           assign: profile?.assign ?? null,
+          plant: profile?.plant ?? null,
         },
         initializing: false,
       });

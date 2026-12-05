@@ -24,6 +24,14 @@ export const QUALITY_MENU_ITEMS: AdminMenuItem[] = [
     route: 'RecordRejection',
   },
   {
+    key: 'child-rejection-entry',
+    title: 'Child Part Rejection',
+    subtitle: 'Plating / Stamping / Welding rejections per shift',
+    icon: 'layers',
+    accent: '#C76B98',
+    route: 'ChildRejectionEntry',
+  },
+  {
     key: 'quality-analysis',
     title: 'Quality Analysis',
     subtitle: 'Full quality report: filters, records, charts, Excel export',

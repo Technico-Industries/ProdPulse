@@ -96,4 +96,12 @@ export const ADMIN_MENU_ITEMS: AdminMenuItem[] = [
     accent: '#4C9A6A',
     route: 'QualityAnalysis',
   },
+  {
+    key: 'child-rejection-report',
+    title: 'Child Part Rejection Report',
+    subtitle: 'Monthly part × day × shift grid, Excel export',
+    icon: 'grid',
+    accent: '#C76B98',
+    route: 'ChildRejectionReport',
+  },
 ];
