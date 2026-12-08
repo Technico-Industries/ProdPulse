@@ -43,6 +43,7 @@ import {
   groupPartsByModel,
   isChildProcess,
   matchesSearch,
+  partSupportsProcess,
   outboxCounts,
   overlayItems,
   pendingItemsFor,
@@ -254,7 +255,7 @@ export default function ChildRejectionEntryScreen() {
 
   const sections = useMemo(() => {
     if (!parts) return [];
-    const forProcess = parts.filter((p) => p.processes.includes(process) && matchesSearch(p, search));
+    const forProcess = parts.filter((p) => partSupportsProcess(p, process) && matchesSearch(p, search));
     return groupPartsByModel(forProcess).map((g) => ({
       key: g.key,
       title: g.title,

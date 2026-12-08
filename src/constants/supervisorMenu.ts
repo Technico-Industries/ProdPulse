@@ -33,7 +33,7 @@ export const SUPERVISOR_MENU_ITEMS: AdminMenuItem[] = [
   {
     key: 'child-rejection-entry',
     title: 'Child Part Rejection',
-    subtitle: 'Plating / Stamping / Welding rejections per shift',
+    subtitle: 'Plating / Stamping / Welding / BOP rejections per shift',
     icon: 'layers',
     accent: '#C76B98',
     route: 'ChildRejectionEntry',

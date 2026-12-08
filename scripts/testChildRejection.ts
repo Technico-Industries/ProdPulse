@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as XLSX from 'xlsx-js-style';
+import { strFromU8, unzipSync } from 'fflate';
 import {
   EMPTY_OUTBOX,
   ackBatch,
@@ -39,7 +40,13 @@ import {
   type ChildRejectionDoc,
   type LayoutRow,
 } from '../src/utils/childRejection';
-import { buildChildRejectionWorkbook, childRejectionFileName } from '../src/utils/childRejectionWorkbook';
+import {
+  buildChildRejectionReportWorkbook,
+  buildChildRejectionWorkbook,
+  childRejectionFileName,
+  childRejectionReportFileName,
+  writeChildRejectionWorkbookWithFrozenPanes,
+} from '../src/utils/childRejectionWorkbook';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -147,7 +154,7 @@ test('permission-denied is final; offline errors are retried', () => {
 console.log('month grid');
 const part = (partNo: string, models: string[], sortOrder: number, extra: Partial<ChildPart> = {}): ChildPart => ({
   partNo, partName: `Name ${partNo}`, assyPartCodes: [`A-${partNo}`], models, sections: ['Hood Hinge'], category: '',
-  processes: ['plating', 'stamping', 'welding'], plant: 'Bawal 1', active: true, sortOrder, ...extra,
+  processes: ['plating', 'stamping', 'welding', 'bop'], plant: 'Bawal 1', active: true, sortOrder, ...extra,
 });
 const parts = [part('P1', ['M1'], 0), part('P2', ['M1', 'M2'], 1), part('P3', [], 2, { sections: ['Non MSIL'] })];
 const rej = (date: string, shift: 'A' | 'B', items: Record<string, number>): ChildRejectionDoc =>
@@ -221,7 +228,8 @@ test('synthetic layout: repeat rows carry no qty, totals reconcile, file round-t
   // title row swapped to the exported process
   const texts = Object.values(ws).map((c: any) => c?.v).filter((v) => typeof v === 'string');
   assert.ok(texts.includes('Non MSIL Stamping  Childe Parts Rejection'));
-  // the repeated P2 row (first: false) has an empty total cell
+  // the repeated P2 row (first: false) has a zero total, so every empty
+  // rejection cell has an explicit default value without duplicating totals.
   let p2Rows = 0;
   let p2WithTotal = 0;
   for (let r = 0; r <= range.e.r; r++) {
@@ -231,7 +239,7 @@ test('synthetic layout: repeat rows carry no qty, totals reconcile, file round-t
     }
   }
   assert.equal(p2Rows, 2);
-  assert.equal(p2WithTotal, 1);
+  assert.equal(p2WithTotal, 2);
   // unknown part appended, and the grand total cell = sum of the part rows' totals
   assert.ok(texts.includes('ZZ9'));
   const lastRow = range.e.r;
@@ -250,6 +258,49 @@ test('synthetic layout: repeat rows carry no qty, totals reconcile, file round-t
 });
 test('file name', () => {
   assert.equal(childRejectionFileName('Bawal 1', 'welding', '2026-12'), 'Child_Rejection_Welding_Bawal1_2026-12.xlsx');
+  assert.equal(childRejectionReportFileName('Bawal 1', '2026-12'), 'Child_Rejection_Report_Bawal1_2026-12.xlsx');
+});
+test('monthly report contains a laid-out sheet for every process', () => {
+  const empty = buildMonthGrid('2026-12', [], new Set(parts.map((p) => p.partNo)));
+  const wb = readBack(buildChildRejectionReportWorkbook({
+    plant: 'Bawal 1',
+    month: '2026-12',
+    layoutRows: null,
+    parts,
+    grids: { plating: grid, welding: empty, stamping: empty, bop: empty },
+  }));
+  assert.deepEqual(wb.SheetNames, ['Overview', 'Plating Rejection', 'Welding Rejection', 'Stamping Rejection', 'BOP Rejection']);
+  const platingRange = XLSX.utils.decode_range(wb.Sheets['Plating Rejection']['!ref']!);
+  const weldingRange = XLSX.utils.decode_range(wb.Sheets['Welding Rejection']['!ref']!);
+  assert.equal(wb.Sheets['Plating Rejection'][XLSX.utils.encode_cell({ r: platingRange.e.r, c: platingRange.e.c })].v, 10);
+  assert.equal(wb.Sheets['Welding Rejection'][XLSX.utils.encode_cell({ r: weldingRange.e.r, c: weldingRange.e.c })].v, 0);
+  const overview = wb.Sheets.Overview;
+  assert.equal(overview.A3.v, 46357); // 01-Dec-2026
+  assert.deepEqual([overview.B3.v, overview.C3.v, overview.D3.v, overview.E3.v, overview.F3.v], [7, 0, 0, 0, 7]);
+  assert.deepEqual([overview.A34.v, overview.B34.v, overview.C34.v, overview.D34.v, overview.E34.v, overview.F34.v], ['MONTH TOTAL', 10, 0, 0, 0, 10]);
+});
+test('Excel panes keep part details and date headers visible while scrolling', () => {
+  const frozen = writeChildRejectionWorkbookWithFrozenPanes(buildChildRejectionWorkbook({
+    plant: 'Bawal 1', process: 'plating', month: '2026-12', layoutRows: null, parts, grid,
+  }));
+  const xml = strFromU8(unzipSync(frozen)['xl/worksheets/sheet1.xml']);
+  assert.match(xml, /<pane xSplit="6" ySplit="3" topLeftCell="G4" activePane="bottomRight" state="frozen"\/>/);
+});
+test('filtered export omits zero-total parts but keeps their sheet context', () => {
+  const layoutRows: LayoutRow[] = [
+    { kind: 'title', text: 'Hood Hinge Plating Childe Parts Rejection' },
+    { kind: 'header' },
+    { kind: 'part', sNo: '1', section: 'Hood Hinge', model: 'M1', category: '', assy: 'A1', partNo: 'P1', partName: 'n', modelStart: true, categoryStart: true, assyStart: true, first: true },
+    { kind: 'part', sNo: '2', section: 'Hood Hinge', model: 'M1', category: '', assy: 'A2', partNo: 'P2', partName: 'n', modelStart: false, categoryStart: false, assyStart: true, first: true },
+  ];
+  const activeOnly = buildMonthGrid('2026-12', [rej('2026-12-01', 'A', { P1: 2 })], new Set(parts.map((p) => p.partNo)));
+  const wb = readBack(buildChildRejectionWorkbook({
+    plant: 'Bawal 1', process: 'plating', month: '2026-12', layoutRows, parts, grid: activeOnly, onlyWithRejections: true,
+  }));
+  const values = Object.values(wb.Sheets['Plating Rejection']).map((cell: any) => cell?.v);
+  assert.ok(values.includes('P1'));
+  assert.ok(!values.includes('P2'));
+  assert.ok(values.includes('Models'));
 });
 
 const SHEET = path.resolve(__dirname, '..', '..', 'Rejection Sheet.xlsx');

@@ -31,6 +31,7 @@ import {
   buildMonthGrid,
   cellKey,
   groupPartsByModel,
+  partSupportsProcess,
   processLabel,
   shiftMonth,
   type ChildPart,
@@ -39,7 +40,7 @@ import {
   type ChildRejectionDoc,
 } from '../utils/childRejection';
 import { monthTitle } from '../utils/childRejectionWorkbook';
-import { exportChildRejectionsToExcel } from '../utils/childRejectionExcelExport';
+import { emailChildRejectionsExcel, exportChildRejectionsToExcel } from '../utils/childRejectionExcelExport';
 import { productionDayKeyFor } from '../utils/productionDay';
 
 const LEFT_W = 210;
@@ -80,7 +81,7 @@ export default function ChildRejectionReportScreen() {
   const [plant, setPlant] = useState<string>(user?.plant && PLANTS.includes(user.plant) ? user.plant : PLANTS[0]);
   const [process, setProcess] = useState<ChildProcess>('plating');
   const [month, setMonth] = useState(() => productionDayKeyFor(Date.now()).slice(0, 7));
-  const [onlyWithRejections, setOnlyWithRejections] = useState(true);
+  const [onlyWithRejections, setOnlyWithRejections] = useState(false);
 
   const [parts, setParts] = useState<ChildPart[] | null>(null);
   const [layout, setLayout] = useState<ChildPartLayout | null | undefined>(undefined);
@@ -88,6 +89,7 @@ export default function ChildRejectionReportScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [emailing, setEmailing] = useState(false);
 
   useEffect(() => {
     loadChildPartLayout()
@@ -110,7 +112,7 @@ export default function ChildRejectionReportScreen() {
       .then(([{ parts: p }, docs]) => {
         if (cancelled) return;
         setParts(p);
-        setDocsByProcess({ plating: docs[0], stamping: docs[1], welding: docs[2] });
+        setDocsByProcess(Object.fromEntries(CHILD_PROCESSES.map((p, i) => [p.key, docs[i]])) as Record<ChildProcess, ChildRejectionDoc[]>);
       })
       .catch((e) => {
         console.error('[ChildRejectionReport] load', e);
@@ -142,7 +144,7 @@ export default function ChildRejectionReportScreen() {
 
   const rows: GridRow[] = useMemo(() => {
     if (!grid || !parts) return [];
-    const forProcess = parts.filter((p) => p.processes.includes(process));
+    const forProcess = parts.filter((p) => partSupportsProcess(p, process));
     const out: GridRow[] = [];
     for (const g of groupPartsByModel(forProcess)) {
       const shown = g.parts.filter((p) => !onlyWithRejections || (grid.partTotal.get(p.partNo) ?? 0) > 0);
@@ -172,20 +174,33 @@ export default function ChildRejectionReportScreen() {
   }, [grid, parts, process, onlyWithRejections]);
 
   const multiModelParts = useMemo(
-    () => (parts ?? []).filter((p) => p.processes.includes(process) && p.models.length > 1 && (grid?.partTotal.get(p.partNo) ?? 0) > 0).length,
+    () => (parts ?? []).filter((p) => partSupportsProcess(p, process) && p.models.length > 1 && (grid?.partTotal.get(p.partNo) ?? 0) > 0).length,
     [parts, process, grid],
   );
 
   async function onExport() {
-    if (!grid || !parts) return;
+    if (!grids || !parts) return;
     setExporting(true);
     try {
-      await exportChildRejectionsToExcel({ plant, process, month, layoutRows: layout?.rows ?? null, parts, grid });
+      await exportChildRejectionsToExcel({ plant, month, layoutRows: layout?.rows ?? null, parts, grids, onlyWithRejections });
     } catch (e: any) {
       console.error('[ChildRejectionReport] export', e);
       notify('Export failed', e?.message ?? 'Could not create the Excel file.');
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function onEmail() {
+    if (!grids || !parts) return;
+    setEmailing(true);
+    try {
+      await emailChildRejectionsExcel({ plant, month, layoutRows: layout?.rows ?? null, parts, grids, onlyWithRejections });
+    } catch (e: any) {
+      console.error('[ChildRejectionReport] email', e);
+      notify('Email failed', e?.message ?? 'Could not compose the email.');
+    } finally {
+      setEmailing(false);
     }
   }
 
@@ -253,15 +268,26 @@ export default function ChildRejectionReportScreen() {
             />
             <Text style={styles.switchLabel}>Only parts with rejections</Text>
           </View>
-          <Pressable
-            onPress={onExport}
-            disabled={!grid || exporting || layout === undefined}
-            style={[styles.exportBtn, (!grid || exporting || layout === undefined) && styles.disabled]}
-            accessibilityRole="button"
-          >
-            {exporting ? <ActivityIndicator color="#14181C" size="small" /> : <Ionicons name="download-outline" size={18} color="#14181C" />}
-            <Text style={styles.exportText}>Export Excel</Text>
-          </Pressable>
+          <View style={styles.exportActions}>
+            <Pressable
+              onPress={onExport}
+              disabled={!grid || exporting || emailing || layout === undefined}
+              style={[styles.exportBtn, (!grid || exporting || emailing || layout === undefined) && styles.disabled]}
+              accessibilityRole="button"
+            >
+              {exporting ? <ActivityIndicator color="#14181C" size="small" /> : <Ionicons name="download-outline" size={18} color="#14181C" />}
+              <Text style={styles.exportText}>Export Excel</Text>
+            </Pressable>
+            <Pressable
+              onPress={onEmail}
+              disabled={!grid || exporting || emailing || layout === undefined}
+              style={[styles.emailBtn, (!grid || exporting || emailing || layout === undefined) && styles.disabled]}
+              accessibilityRole="button"
+            >
+              {emailing ? <ActivityIndicator color="#ECEFF2" size="small" /> : <Ionicons name="mail-outline" size={18} color="#ECEFF2" />}
+              <Text style={styles.emailText}>Email</Text>
+            </Pressable>
+          </View>
         </View>
         {layout === null ? (
           <Text style={styles.muted}>Sheet layout not found (run the import script); the export will list parts in sheet order instead.</Text>
@@ -296,7 +322,7 @@ export default function ChildRejectionReportScreen() {
                       <Text style={styles.groupText} numberOfLines={1}>{r.title}</Text>
                     </View>
                   ) : (
-                    <View key={r.key} style={[styles.leftCell, { width: LEFT_W }]}>
+                    <View key={r.key} style={[styles.leftCell, { width: LEFT_W }, (grid.partTotal.get(r.partNo) ?? 0) > 0 && styles.activePartCell]}>
                       <Text style={styles.partNo} numberOfLines={1}>{r.partNo}</Text>
                       <Text style={styles.partName} numberOfLines={1}>{r.part?.partName ?? 'Not in part list'}</Text>
                     </View>
@@ -335,19 +361,20 @@ export default function ChildRejectionReportScreen() {
                     const byCell = r.kind === 'group' ? r.byCell : grid.byPart.get(r.partNo);
                     const rowTotal = r.kind === 'group' ? r.subtotal : grid.partTotal.get(r.partNo) ?? 0;
                     const isGroup = r.kind === 'group';
+                    const hasRejections = !isGroup && rowTotal > 0;
                     return (
                       <View key={r.key} style={styles.row}>
                         {columns.map((c) => {
                           const q = byCell?.get(c.key) ?? 0;
                           return (
-                            <View key={c.key} style={[isGroup ? styles.groupCell : styles.cell, { width: CELL_W }, c.shift === 'B' && styles.cellB]}>
-                              <Text style={[isGroup ? styles.groupNum : styles.num, q > 0 && !isGroup && styles.numActive]}>{q > 0 ? q : ''}</Text>
+                            <View key={c.key} style={[isGroup ? styles.groupCell : styles.cell, { width: CELL_W }, c.shift === 'B' && styles.cellB, hasRejections && styles.activePartCell]}>
+                              <Text style={[isGroup ? styles.groupNum : styles.num, q > 0 && !isGroup && styles.numActive]}>{q}</Text>
                             </View>
                           );
                         })}
-                        <View style={[isGroup ? styles.groupCell : styles.cell, { width: TOTAL_W }]}>
+                        <View style={[isGroup ? styles.groupCell : styles.cell, { width: TOTAL_W }, hasRejections && styles.activePartCell]}>
                           <Text style={[isGroup ? styles.groupNum : styles.num, styles.bold, rowTotal > 0 && !isGroup && styles.numActive]}>
-                            {rowTotal > 0 ? rowTotal : ''}
+                            {rowTotal}
                           </Text>
                         </View>
                       </View>
@@ -358,7 +385,7 @@ export default function ChildRejectionReportScreen() {
                       const q = grid.columnTotal.get(c.key) ?? 0;
                       return (
                         <View key={c.key} style={[styles.totalCell, { width: CELL_W }]}>
-                          <Text style={styles.totalText}>{q > 0 ? q : ''}</Text>
+                          <Text style={styles.totalText}>{q}</Text>
                         </View>
                       );
                     })}
@@ -410,6 +437,9 @@ const styles = StyleSheet.create({
   switchLabel: { color: '#ECEFF2', fontSize: 14 },
   exportBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 44, paddingHorizontal: 16, borderRadius: 10, backgroundColor: '#4C9A6A' },
   exportText: { color: '#14181C', fontSize: 15, fontWeight: '900' },
+  exportActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  emailBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 44, paddingHorizontal: 16, borderRadius: 10, backgroundColor: '#2C5D82' },
+  emailText: { color: '#ECEFF2', fontSize: 15, fontWeight: '900' },
 
   errorBox: { borderWidth: 1, borderColor: '#F0A8A8', backgroundColor: '#F0A8A811', borderRadius: 10, padding: 12, marginTop: 12, gap: 8 },
   errorText: { color: '#F0A8A8', fontSize: 13 },
@@ -428,6 +458,7 @@ const styles = StyleSheet.create({
   partName: { color: '#8A96A3', fontSize: 10.5 },
   cell: { ...cellBase },
   cellB: { backgroundColor: '#ffffff05' },
+  activePartCell: { backgroundColor: '#4C9A6A33' },
   num: { color: '#5C6670', fontSize: 12, fontVariant: ['tabular-nums'] },
   numActive: { color: '#F2A93B', fontWeight: '800' },
   bold: { fontWeight: '800' },

@@ -18,9 +18,11 @@
 // are appended under "Not in layout" so the totals always reconcile.
 
 import * as XLSX from 'xlsx-js-style';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import {
   CHILD_SHIFTS,
   cellKey,
+  partSupportsProcess,
   processLabel,
   type ChildPart,
   type ChildProcess,
@@ -57,6 +59,7 @@ const swapProcess = (text: string, label: string) => text.replace(/\b(plating|st
 
 type Cell = XLSX.CellObject;
 type Style = Record<string, unknown>;
+type PartLayoutRow = Extract<LayoutRow, { kind: 'part' }>;
 
 interface SheetBuilder {
   ws: XLSX.WorkSheet;
@@ -83,6 +86,8 @@ const codeStyle: Style = { font: { sz: 10 }, alignment: { horizontal: 'center', 
 const qtyStyle: Style = { font: { sz: 10 }, alignment: { horizontal: 'center', vertical: 'center' }, border };
 const repeatStyle: Style = { ...qtyStyle, fill: { patternType: 'solid', fgColor: { rgb: FILL_REPEAT } } };
 const totalStyle: Style = { font: { bold: true, sz: 10 }, fill: { patternType: 'solid', fgColor: { rgb: FILL_TOTAL } }, alignment: center, border };
+const activeFill: Style = { fill: { patternType: 'solid', fgColor: { rgb: 'E2F0D9' } } };
+const REPORT_PROCESSES: ChildProcess[] = ['plating', 'welding', 'stamping', 'bop'];
 
 export interface WorkbookInput {
   plant: string;
@@ -91,6 +96,16 @@ export interface WorkbookInput {
   layoutRows: LayoutRow[] | null; // null -> tab 1 falls back to the part list order
   parts: ChildPart[]; // all parts of the plant (any process)
   grid: MonthGrid;
+  onlyWithRejections?: boolean;
+}
+
+export interface MultiProcessWorkbookInput {
+  plant: string;
+  month: string;
+  layoutRows: LayoutRow[] | null;
+  parts: ChildPart[];
+  grids: Record<ChildProcess, MonthGrid>;
+  onlyWithRejections?: boolean;
 }
 
 // Columns after the fixed ones: two per day, then Total.
@@ -122,15 +137,16 @@ function writeDateHeader(b: SheetBuilder, fixed: string[], grid: MonthGrid, firs
   b.row += 2;
 }
 
-function writeQtyCells(b: SheetBuilder, r: number, partNo: string | null, grid: MonthGrid, firstCol: number, style: Style) {
+function writeQtyCells(b: SheetBuilder, r: number, partNo: string | null, grid: MonthGrid, firstCol: number, style: Style, highlight = false) {
   const { cols, totalCol } = dayColumns(firstCol, grid);
   const row = partNo ? grid.byPart.get(partNo) : undefined;
+  const cellStyle = highlight ? { ...style, ...activeFill } : style;
   for (const { key, col } of cols) {
     const q = row?.get(key) ?? 0;
-    put(b, r, col, partNo && q > 0 ? q : '', style);
+    put(b, r, col, q, cellStyle);
   }
   const t = partNo ? grid.partTotal.get(partNo) ?? 0 : 0;
-  put(b, r, totalCol, partNo && t > 0 ? t : '', partNo ? { ...style, font: { bold: true, sz: 10 } } : style);
+  put(b, r, totalCol, t, partNo ? { ...cellStyle, font: { bold: true, sz: 10 } } : cellStyle);
 }
 
 function writeTotalRow(b: SheetBuilder, labelCols: number, grid: MonthGrid, firstCol: number) {
@@ -170,6 +186,40 @@ function mergeRuns(b: SheetBuilder, rows: { r: number; start: boolean }[], c: nu
   close();
 }
 
+// Preserve the source layout's titles and headers immediately before a shown
+// part, while dropping parts whose monthly total is zero. Promote the first
+// remaining item in each run so merged labels still render correctly.
+function rowsWithRejections(rows: LayoutRow[], grid: MonthGrid): LayoutRow[] {
+  const out: LayoutRow[] = [];
+  let pending: LayoutRow[] = [];
+  let previous: PartLayoutRow | null = null;
+  let resetGroup = true;
+
+  for (const row of rows) {
+    if (row.kind !== 'part') {
+      if (row.kind === 'title') pending = [row];
+      else pending.push(row);
+      if (row.kind === 'title' || row.kind === 'header') resetGroup = true;
+      continue;
+    }
+    if ((grid.partTotal.get(row.partNo) ?? 0) === 0) continue;
+
+    out.push(...pending);
+    pending = [];
+    const startsNewRun: boolean = resetGroup || !previous;
+    const kept: PartLayoutRow = {
+      ...row,
+      modelStart: startsNewRun || row.model !== previous?.model,
+      categoryStart: startsNewRun || row.category !== previous?.category,
+      assyStart: startsNewRun || row.assy !== previous?.assy,
+    };
+    out.push(kept);
+    previous = kept;
+    resetGroup = false;
+  }
+  return out;
+}
+
 function layoutSheet(input: WorkbookInput): XLSX.WorkSheet {
   const { plant, process, month, grid } = input;
   const label = processLabel(process);
@@ -179,16 +229,17 @@ function layoutSheet(input: WorkbookInput): XLSX.WorkSheet {
   const partByNo = new Map(input.parts.map((p) => [p.partNo, p]));
 
   // Without a stored layout, fall back to one row per part in sheet order.
-  const rows: LayoutRow[] =
+  const sourceRows: LayoutRow[] =
     input.layoutRows ??
     input.parts
-      .filter((p) => p.processes.includes(process))
+      .filter((p) => partSupportsProcess(p, process))
       .sort((a, z) => a.sortOrder - z.sortOrder)
       .map((p) => ({
         kind: 'part', sNo: '', section: p.sections[0] ?? '', model: p.models.join(' / '), category: p.category,
         assy: p.assyPartCodes.join(', '), partNo: p.partNo, partName: p.partName,
         modelStart: true, categoryStart: true, assyStart: true, first: true,
       }));
+  const rows = input.onlyWithRejections ? rowsWithRejections(sourceRows, grid) : sourceRows;
 
   const firstPart = rows.find((r) => r.kind === 'part');
   const firstSection = firstPart && firstPart.kind === 'part' ? firstPart.section : '';
@@ -215,15 +266,18 @@ function layoutSheet(input: WorkbookInput): XLSX.WorkSheet {
     } else {
       const r = b.row;
       const first = row.first && !seen.has(row.partNo);
+      const hasRejections = (grid.partTotal.get(row.partNo) ?? 0) > 0;
       seen.add(row.partNo);
       const name = partByNo.get(row.partNo)?.partName || row.partName;
-      put(b, r, 0, row.sNo ? Number(row.sNo) || row.sNo : '', codeStyle);
-      put(b, r, 1, row.modelStart ? row.model : '', codeStyle);
-      put(b, r, 2, row.categoryStart ? row.category : '', codeStyle);
-      put(b, r, 3, row.assyStart ? row.assy : '', codeStyle);
-      put(b, r, 4, row.partNo, codeStyle);
-      put(b, r, 5, name, textStyle);
-      writeQtyCells(b, r, first ? row.partNo : null, grid, firstCol, first ? qtyStyle : repeatStyle);
+      const rowCodeStyle = hasRejections ? { ...codeStyle, ...activeFill } : codeStyle;
+      const rowTextStyle = hasRejections ? { ...textStyle, ...activeFill } : textStyle;
+      put(b, r, 0, row.sNo ? Number(row.sNo) || row.sNo : '', rowCodeStyle);
+      put(b, r, 1, row.modelStart ? row.model : '', rowCodeStyle);
+      put(b, r, 2, row.categoryStart ? row.category : '', rowCodeStyle);
+      put(b, r, 3, row.assyStart ? row.assy : '', rowCodeStyle);
+      put(b, r, 4, row.partNo, rowCodeStyle);
+      put(b, r, 5, name, rowTextStyle);
+      writeQtyCells(b, r, first ? row.partNo : null, grid, firstCol, first ? qtyStyle : repeatStyle, hasRejections);
       partRowsForMerge.push({ r, model: row.modelStart, category: row.categoryStart, assy: row.assyStart });
       b.row++;
     }
@@ -241,7 +295,7 @@ function layoutSheet(input: WorkbookInput): XLSX.WorkSheet {
       for (let c = 0; c < 4; c++) put(b, r, c, '', codeStyle);
       put(b, r, 4, p, codeStyle);
       put(b, r, 5, partByNo.get(p)?.partName ?? '', textStyle);
-      writeQtyCells(b, r, p, grid, firstCol, qtyStyle);
+      writeQtyCells(b, r, p, grid, firstCol, qtyStyle, true);
       b.row++;
     }
   }
@@ -263,16 +317,17 @@ function summarySheet(input: WorkbookInput): XLSX.WorkSheet {
   b.row = 1;
   writeDateHeader(b, FIXED, grid, firstCol);
 
-  const parts = input.parts.filter((p) => p.processes.includes(process)).sort((a, z) => a.sortOrder - z.sortOrder);
+  const parts = input.parts.filter((p) => partSupportsProcess(p, process)).sort((a, z) => a.sortOrder - z.sortOrder);
   const listed = new Set(parts.map((p) => p.partNo));
   const extra = [...grid.byPart.keys()].filter((p) => !listed.has(p)).sort();
   for (const p of parts) {
     const r = b.row;
-    put(b, r, 0, p.partNo, codeStyle);
-    put(b, r, 1, p.partName, textStyle);
-    put(b, r, 2, p.models.join(', ') || (p.sections[0] ? `${p.sections[0]} (no model)` : ''), textStyle);
-    put(b, r, 3, p.assyPartCodes.join(', '), codeStyle);
-    writeQtyCells(b, r, p.partNo, grid, firstCol, qtyStyle);
+    const hasRejections = (grid.partTotal.get(p.partNo) ?? 0) > 0;
+    put(b, r, 0, p.partNo, hasRejections ? { ...codeStyle, ...activeFill } : codeStyle);
+    put(b, r, 1, p.partName, hasRejections ? { ...textStyle, ...activeFill } : textStyle);
+    put(b, r, 2, p.models.join(', ') || (p.sections[0] ? `${p.sections[0]} (no model)` : ''), hasRejections ? { ...textStyle, ...activeFill } : textStyle);
+    put(b, r, 3, p.assyPartCodes.join(', '), hasRejections ? { ...codeStyle, ...activeFill } : codeStyle);
+    writeQtyCells(b, r, p.partNo, grid, firstCol, qtyStyle, hasRejections);
     b.row++;
   }
   for (const p of extra) {
@@ -296,6 +351,78 @@ export function buildChildRejectionWorkbook(input: WorkbookInput): XLSX.WorkBook
   return wb;
 }
 
+function overviewSheet(input: MultiProcessWorkbookInput): XLSX.WorkSheet {
+  const b = newSheet();
+  const headers = ['Date', ...REPORT_PROCESSES.map(processLabel), 'Total'];
+  put(b, b.row, 0, `Child Part Rejection Overview — ${input.plant}, ${monthTitle(input.month)}`, titleStyle);
+  for (let c = 1; c < headers.length; c++) put(b, b.row, c, '', titleStyle);
+  b.merges.push({ s: { r: b.row, c: 0 }, e: { r: b.row, c: headers.length - 1 } });
+  b.row++;
+
+  headers.forEach((header, c) => put(b, b.row, c, header, headerStyle));
+  b.row++;
+
+  for (const day of input.grids.plating.days) {
+    const r = b.row;
+    put(b, r, 0, excelDate(day), codeStyle, 'dd-mmm');
+    let dayTotal = 0;
+    REPORT_PROCESSES.forEach((process, i) => {
+      const grid = input.grids[process];
+      const total = CHILD_SHIFTS.reduce((sum, shift) => sum + (grid.columnTotal.get(cellKey(day, shift)) ?? 0), 0);
+      put(b, r, i + 1, total, qtyStyle);
+      dayTotal += total;
+    });
+    put(b, r, headers.length - 1, dayTotal, totalStyle);
+    b.row++;
+  }
+
+  const totalRow = b.row;
+  put(b, totalRow, 0, 'MONTH TOTAL', totalStyle);
+  let monthTotal = 0;
+  REPORT_PROCESSES.forEach((process, i) => {
+    const total = input.grids[process].grandTotal;
+    put(b, totalRow, i + 1, total, totalStyle);
+    monthTotal += total;
+  });
+  put(b, totalRow, headers.length - 1, monthTotal, totalStyle);
+  b.row++;
+  return finish(b, headers.length - 1, [15, ...headers.slice(1).map(() => 14)]);
+}
+
+// The monthly report needs one worksheet per process. Keep using layoutSheet
+// for each tab so every sheet retains the imported source-sheet structure.
+export function buildChildRejectionReportWorkbook(input: MultiProcessWorkbookInput): XLSX.WorkBook {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, overviewSheet(input), 'Overview');
+  for (const process of REPORT_PROCESSES) {
+    const sheetInput: WorkbookInput = { ...input, process, grid: input.grids[process] };
+    XLSX.utils.book_append_sheet(wb, layoutSheet(sheetInput), `${processLabel(process)} Rejection`.slice(0, 31));
+  }
+  return wb;
+}
+
+// xlsx-js-style does not write frozen panes itself. Add the standard worksheet
+// view XML after it creates the workbook, keeping A:F and rows 1:3 visible.
+export function writeChildRejectionWorkbookWithFrozenPanes(wb: XLSX.WorkBook): Uint8Array {
+  const source = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+  const files = unzipSync(source);
+  const sheetViews = '<sheetViews><sheetView workbookViewId="0"><pane xSplit="6" ySplit="3" topLeftCell="G4" activePane="bottomRight" state="frozen"/><selection pane="bottomRight" activeCell="G4" sqref="G4"/></sheetView></sheetViews>';
+
+  for (const [path, contents] of Object.entries(files)) {
+    if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(path)) continue;
+    const xml = strFromU8(contents);
+    const withFrozenPanes = /<sheetViews>[\s\S]*?<\/sheetViews>/.test(xml)
+      ? xml.replace(/<sheetViews>[\s\S]*?<\/sheetViews>/, sheetViews)
+      : xml.replace(/<worksheet[^>]*>/, `$&${sheetViews}`);
+    files[path] = strToU8(withFrozenPanes);
+  }
+  return zipSync(files);
+}
+
 export function childRejectionFileName(plant: string, process: ChildProcess, month: string): string {
   return `Child_Rejection_${processLabel(process)}_${plant.replace(/\s+/g, '')}_${month}.xlsx`;
+}
+
+export function childRejectionReportFileName(plant: string, month: string): string {
+  return `Child_Rejection_Report_${plant.replace(/\s+/g, '')}_${month}.xlsx`;
 }

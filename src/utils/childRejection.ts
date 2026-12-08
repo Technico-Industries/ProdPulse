@@ -1,6 +1,6 @@
 // src/utils/childRejection.ts
 //
-// Child-part rejection capture (Plating / Stamping / Welding), pure logic only:
+// Child-part rejection capture (Plating / Stamping / Welding / BOP), pure logic only:
 // no React, no Firebase, so scripts/testChildRejection.ts can run it in node.
 //
 // Data model (written by scripts/importChildParts.ts and the entry screen):
@@ -13,13 +13,14 @@
 
 import { productionDayKeyFor, PRODUCTION_DAY_CUTOVER_MINUTES } from './productionDay';
 
-export type ChildProcess = 'plating' | 'stamping' | 'welding';
+export type ChildProcess = 'plating' | 'stamping' | 'welding' | 'bop';
 export type ChildShift = 'A' | 'B';
 
 export const CHILD_PROCESSES: { key: ChildProcess; label: string }[] = [
   { key: 'plating', label: 'Plating' },
   { key: 'stamping', label: 'Stamping' },
   { key: 'welding', label: 'Welding' },
+  { key: 'bop', label: 'BOP' },
 ];
 export const CHILD_SHIFTS: ChildShift[] = ['A', 'B'];
 
@@ -28,7 +29,13 @@ export function processLabel(p: ChildProcess): string {
 }
 
 export function isChildProcess(v: unknown): v is ChildProcess {
-  return v === 'plating' || v === 'stamping' || v === 'welding';
+  return v === 'plating' || v === 'stamping' || v === 'welding' || v === 'bop';
+}
+
+// BOP was added after the existing child-part master list. It uses that same
+// list, while still honouring any process-specific parts configured later.
+export function partSupportsProcess(part: Pick<ChildPart, 'processes'>, process: ChildProcess): boolean {
+  return process === 'bop' || part.processes.includes(process);
 }
 
 export interface ChildPart {

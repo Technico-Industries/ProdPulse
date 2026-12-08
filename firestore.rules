@@ -59,7 +59,7 @@ service cloud.firestore {
       }
       function validShape(d) {
         return validKeys(d)
-          && d.process in ['plating', 'stamping', 'welding']
+          && d.process in ['plating', 'stamping', 'welding', 'bop']
           && d.shift in ['A', 'B']
           && d.productionDate is string
           && d.productionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
