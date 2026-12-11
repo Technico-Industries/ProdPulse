@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import {
-  buildWeekSummary, dashboardDays, daySeries, groupQty, liveLines, mondayOf, productionBreakdown, toRejectionEntry, reasonLabel, rejectionTypes, rejectionsPerDay, stoppedLines, toDashboardRecord, toRunningRecord, DashboardRecord,
+  buildWeekSummary, dashboardDays, daySeries, groupQty, hourlyPlan, liveLines, mondayOf, productionBreakdown, toRejectionEntry, reasonLabel, rejectionTypes, rejectionsPerDay, stoppedLines, toDashboardRecord, toRunningRecord, DashboardRecord,
 } from '../src/utils/liveDashboard';
 import { counterQuality } from '../src/utils/qualityMetrics';
 import { filledSlotIndices } from '../src/utils/liveDashboard';
@@ -303,6 +303,29 @@ test('liveLines: hours with saved records are not "awaiting entry" even without 
   assert.equal(line.card.status, 'running');
   assert.deepEqual(line.slots.filter((s) => s.state === 'completed').map((s) => s.index), [0, 1, 2]);
   assert.equal(line.slots.filter((s) => s.state === 'awaiting').length, 0);
+});
+
+test('hourlyPlan: sums lines per clock hour, leaves unsaved hours empty', () => {
+  const hours = hourlyPlan([
+    rec('a', TODAY, 80, 100, { hourStartAbs: 420 }),
+    rec('b', TODAY, 50, 50, { hourStartAbs: 420, lineId: 'L2' }),
+    rec('c', TODAY, 40, 60, { hourStartAbs: 1500, shift: 'B' }),
+    rec('d', '2026-10-29', 999, 999, { hourStartAbs: 420 }),
+  ], TODAY);
+  assert.equal(hours.length, 19); // 7:00 → 1:00 next day
+  assert.deepEqual(hours[0], { hourStartAbs: 420, label: '7–8', plan: 150, actual: 130, achievementPct: 86.7, lineCount: 2 });
+  assert.equal(hours[1].plan, null);
+  assert.equal(hours[18].label, '1–2');
+  assert.equal(hours[18].actual, 40);
+  assert.equal(hourlyPlan([], TODAY).length, 9);
+});
+
+test('toDashboardRecord: hour from the record, else slot start, else slot index', () => {
+  const hour = (d: object) => toDashboardRecord('x', d, null).hourStartAbs;
+  assert.equal(hour({ hourStartMinutesAbs: 780, slotStartMinutesAbs: 765 }), 780);
+  assert.equal(hour({ slotStartMinutesAbs: 855 }), 840);
+  assert.equal(hour({ shift: 'B', slotIndex: 6 }), 1500);
+  assert.equal(hour({}), null);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

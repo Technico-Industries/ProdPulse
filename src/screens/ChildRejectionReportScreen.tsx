@@ -48,6 +48,16 @@ const CELL_W = 38;
 const TOTAL_W = 56;
 const ROW_H = 40;
 const WEEKDAY = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const DAY_W = CELL_W * CHILD_SHIFTS.length;
+// The full grid is parts × days × shifts cells; mounting all of them at once
+// runs phones out of memory. Only the rows and day columns near the viewport
+// are rendered (fixed row height / column width make this exact); spacers keep
+// the scroll extents. Scroll positions are bucketed so state only changes
+// when the window needs to move.
+const ROW_BUCKET = 10;
+const ROW_OVERSCAN = 15;
+const DAY_BUCKET = 3;
+const DAY_OVERSCAN = 4;
 
 function notify(title: string, message: string) {
   if (Platform.OS === 'web') window.alert(`${title}\n\n${message}`);
@@ -81,7 +91,12 @@ export default function ChildRejectionReportScreen() {
   const [plant, setPlant] = useState<string>(user?.plant && PLANTS.includes(user.plant) ? user.plant : PLANTS[0]);
   const [process, setProcess] = useState<ChildProcess>('plating');
   const [month, setMonth] = useState(() => productionDayKeyFor(Date.now()).slice(0, 7));
-  const [onlyWithRejections, setOnlyWithRejections] = useState(false);
+  const [onlyWithRejections, setOnlyWithRejections] = useState(true);
+  const [yBucket, setYBucket] = useState(0);
+  const [xBucket, setXBucket] = useState(0);
+  const [viewportH, setViewportH] = useState(900);
+  const [viewportW, setViewportW] = useState(400);
+  const [gridY, setGridY] = useState(0);
 
   const [parts, setParts] = useState<ChildPart[] | null>(null);
   const [layout, setLayout] = useState<ChildPartLayout | null | undefined>(undefined);
@@ -204,12 +219,35 @@ export default function ChildRejectionReportScreen() {
     }
   }
 
+  // Visible window of rows and days (see ROW_BUCKET / DAY_BUCKET above).
+  const rowsTop = gridY + 1 + ROW_H * 2;
+  const rowStart = Math.min(rows.length, Math.max(0, Math.floor((yBucket - rowsTop) / ROW_H) - ROW_OVERSCAN));
+  const rowEnd = Math.min(rows.length, Math.max(0, Math.floor((yBucket - rowsTop + viewportH) / ROW_H) + ROW_BUCKET + ROW_OVERSCAN));
+  const visibleRows = rows.slice(rowStart, rowEnd);
+  const topPad = rowStart * ROW_H;
+  const bottomPad = (rows.length - rowEnd) * ROW_H;
+  const dayCount = grid?.days.length ?? 0;
+  const dayStart = Math.min(dayCount, Math.max(0, Math.floor(xBucket / DAY_W) - DAY_OVERSCAN));
+  const dayEnd = Math.min(dayCount, Math.floor((xBucket + viewportW) / DAY_W) + DAY_BUCKET + DAY_OVERSCAN);
+  const visibleDays = grid ? grid.days.slice(dayStart, dayEnd) : [];
+  const visibleColumns = columns.slice(dayStart * CHILD_SHIFTS.length, dayEnd * CHILD_SHIFTS.length);
+  const leftPadW = dayStart * DAY_W;
+  const rightPadW = (dayCount - dayEnd) * DAY_W;
+
   const today = productionDayKeyFor(Date.now());
   const thisMonth = today.slice(0, 7);
 
   return (
     <View style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.scroll}>
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        scrollEventThrottle={32}
+        onLayout={(e) => setViewportH(e.nativeEvent.layout.height)}
+        onScroll={(e) => {
+          const step = ROW_H * ROW_BUCKET;
+          setYBucket(Math.floor(e.nativeEvent.contentOffset.y / step) * step);
+        }}
+      >
         <Pressable onPress={() => navigation.goBack()} style={styles.backButton} hitSlop={12}>
           <Ionicons name="arrow-back" size={22} color="#8A96A3" />
           <Text style={styles.backText}>Back</Text>
@@ -310,13 +348,14 @@ export default function ChildRejectionReportScreen() {
               {processLabel(process)} · {plant} · {monthTitle(month)} — total {grid.grandTotal.toLocaleString()}
               {multiModelParts ? ` · ${multiModelParts} part${multiModelParts === 1 ? ' is' : 's are'} used in more than one model and counted in each model's subtotal` : ''}
             </Text>
-            <View style={styles.grid}>
+            <View style={styles.grid} onLayout={(e) => setGridY(e.nativeEvent.layout.y)}>
               {/* Fixed left column */}
               <View style={{ width: LEFT_W }}>
                 <View style={[styles.headCell, { width: LEFT_W, height: ROW_H * 2, alignItems: 'flex-start', paddingLeft: 8 }]}>
                   <Text style={styles.headText}>Part</Text>
                 </View>
-                {rows.map((r) =>
+                {topPad > 0 ? <View style={{ height: topPad }} /> : null}
+                {visibleRows.map((r) =>
                   r.kind === 'group' ? (
                     <View key={r.key} style={[styles.groupCell, { width: LEFT_W }]}>
                       <Text style={styles.groupText} numberOfLines={1}>{r.title}</Text>
@@ -328,43 +367,59 @@ export default function ChildRejectionReportScreen() {
                     </View>
                   ),
                 )}
+                {bottomPad > 0 ? <View style={{ height: bottomPad }} /> : null}
                 <View style={[styles.totalCell, { width: LEFT_W, alignItems: 'flex-start', paddingLeft: 8 }]}>
                   <Text style={styles.totalText}>TOTAL</Text>
                 </View>
               </View>
 
               {/* Scrolling day columns */}
-              <ScrollView horizontal showsHorizontalScrollIndicator>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator
+                scrollEventThrottle={32}
+                onLayout={(e) => setViewportW(e.nativeEvent.layout.width)}
+                onScroll={(e) => {
+                  const step = DAY_W * DAY_BUCKET;
+                  setXBucket(Math.floor(e.nativeEvent.contentOffset.x / step) * step);
+                }}
+              >
                 <View>
                   <View style={styles.row}>
-                    {grid.days.map((d) => {
+                    {leftPadW > 0 ? <View style={{ width: leftPadW }} /> : null}
+                    {visibleDays.map((d) => {
                       const [y, m, dd] = d.split('-').map(Number);
                       const dow = new Date(y, m - 1, dd).getDay();
                       return (
-                        <View key={d} style={[styles.headCell, { width: CELL_W * 2 }, d === today && styles.todayHead]}>
+                        <View key={d} style={[styles.headCell, { width: DAY_W }, d === today && styles.todayHead]}>
                           <Text style={styles.headText}>{dd}</Text>
                           <Text style={[styles.headSub, dow === 0 && { color: '#F0A8A8' }]}>{WEEKDAY[dow]}</Text>
                         </View>
                       );
                     })}
+                    {rightPadW > 0 ? <View style={{ width: rightPadW }} /> : null}
                     <View style={[styles.headCell, { width: TOTAL_W }]}><Text style={styles.headText}>Total</Text></View>
                   </View>
                   <View style={styles.row}>
-                    {columns.map((c) => (
+                    {leftPadW > 0 ? <View style={{ width: leftPadW }} /> : null}
+                    {visibleColumns.map((c) => (
                       <View key={c.key} style={[styles.headCell, styles.shiftHead, { width: CELL_W }]}>
                         <Text style={styles.headSub}>{c.shift}</Text>
                       </View>
                     ))}
+                    {rightPadW > 0 ? <View style={{ width: rightPadW }} /> : null}
                     <View style={[styles.headCell, styles.shiftHead, { width: TOTAL_W }]} />
                   </View>
-                  {rows.map((r) => {
+                  {topPad > 0 ? <View style={{ height: topPad }} /> : null}
+                  {visibleRows.map((r) => {
                     const byCell = r.kind === 'group' ? r.byCell : grid.byPart.get(r.partNo);
                     const rowTotal = r.kind === 'group' ? r.subtotal : grid.partTotal.get(r.partNo) ?? 0;
                     const isGroup = r.kind === 'group';
                     const hasRejections = !isGroup && rowTotal > 0;
                     return (
                       <View key={r.key} style={styles.row}>
-                        {columns.map((c) => {
+                        {leftPadW > 0 ? <View style={{ width: leftPadW }} /> : null}
+                        {visibleColumns.map((c) => {
                           const q = byCell?.get(c.key) ?? 0;
                           return (
                             <View key={c.key} style={[isGroup ? styles.groupCell : styles.cell, { width: CELL_W }, c.shift === 'B' && styles.cellB, hasRejections && styles.activePartCell]}>
@@ -372,6 +427,7 @@ export default function ChildRejectionReportScreen() {
                             </View>
                           );
                         })}
+                        {rightPadW > 0 ? <View style={{ width: rightPadW }} /> : null}
                         <View style={[isGroup ? styles.groupCell : styles.cell, { width: TOTAL_W }, hasRejections && styles.activePartCell]}>
                           <Text style={[isGroup ? styles.groupNum : styles.num, styles.bold, rowTotal > 0 && !isGroup && styles.numActive]}>
                             {rowTotal}
@@ -380,8 +436,10 @@ export default function ChildRejectionReportScreen() {
                       </View>
                     );
                   })}
+                  {bottomPad > 0 ? <View style={{ height: bottomPad }} /> : null}
                   <View style={styles.row}>
-                    {columns.map((c) => {
+                    {leftPadW > 0 ? <View style={{ width: leftPadW }} /> : null}
+                    {visibleColumns.map((c) => {
                       const q = grid.columnTotal.get(c.key) ?? 0;
                       return (
                         <View key={c.key} style={[styles.totalCell, { width: CELL_W }]}>
@@ -389,6 +447,7 @@ export default function ChildRejectionReportScreen() {
                         </View>
                       );
                     })}
+                    {rightPadW > 0 ? <View style={{ width: rightPadW }} /> : null}
                     <View style={[styles.totalCell, { width: TOTAL_W }]}>
                       <Text style={styles.totalText}>{grid.grandTotal}</Text>
                     </View>

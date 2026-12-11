@@ -12,7 +12,7 @@ export const LIVE_DASHBOARD_CSS = `
 .ld {
   --bg: #0b0f13; --surface: #141a20; --surface-2: #1b232b; --border: #26303a; --border-strong: #354250;
   --text: #eef1f4; --text-2: #b4bdc6; --muted: #7f8b96;
-  --good: #3987e5; --plan: #c3c2b7; --reject: #d95926; --rej-line: #ff3b3b; --loss: #199e70;
+  --good: #3987e5; --plan: #c3c2b7; --hour-plan: #f2b632; --reject: #d95926; --rej-line: #ff3b3b; --loss: #199e70;
   --ok: #0ca30c; --ok-text: #3cc63c; --warn: #fab219; --crit: #d03b3b; --crit-text: #f07272;
   position: fixed; inset: 0; z-index: 10; box-sizing: border-box;
   font-size: min(0.8333vw, 1.4815vh);
@@ -122,6 +122,7 @@ export const LIVE_DASHBOARD_CSS = `
 .ld-sw { display: inline-block; width: 1.6em; height: 0; border-top: 3px solid; }
 .ld-sw--good { border-color: var(--good); box-shadow: 0 0 0.5em rgba(57,135,229,0.8); }
 .ld-sw--plan { border-color: var(--plan); border-top-style: dashed; }
+.ld-sw--hourplan { border-color: var(--hour-plan); border-top-width: 6px; }
 .ld-sw--rej { border-color: var(--rej-line); border-top-width: 2px; }
 .ld-sw--today { width: 0.9em; height: 0.9em; border: 2.5px solid var(--good); border-radius: 50%; }
 
@@ -143,6 +144,21 @@ export const LIVE_DASHBOARD_CSS = `
 .ld-line { fill: none; stroke-linejoin: round; stroke-linecap: round; }
 .ld-line--good { stroke: var(--good); stroke-width: 4; }
 .ld-line--plan { stroke: var(--plan); stroke-dasharray: 7 7; stroke-width: 2; opacity: 0.85; animation: ld-dash 1.4s linear infinite; }
+/* Hourly chart: plan is wider and underneath, so it still shows where actual equals plan. */
+.ld-line--hourplan { stroke: var(--hour-plan); stroke-width: 7; }
+.ld-line--houractual { stroke: var(--good); stroke-width: 3; }
+.ld-line--houractual { filter: drop-shadow(0 0 5px rgba(57,135,229,0.75)); }
+/* Light running left to right along the hourly lines. */
+.ld-flow { fill: none; stroke: #fff; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 5 95; pointer-events: none;
+  animation: ld-flow 4s linear infinite; }
+.ld-flow--plan { stroke: #fff3cf; stroke-width: 4; opacity: 0.8; animation-delay: -2s; }
+.ld-flow--actual { stroke: #d6e8ff; stroke-width: 3; }
+@keyframes ld-flow { from { stroke-dashoffset: 5; } to { stroke-dashoffset: -100; } }
+.ld-dot--pop { transform-box: fill-box; transform-origin: center; animation: ld-dotpop 0.5s cubic-bezier(.3,1.6,.5,1) backwards; }
+@keyframes ld-dotpop { from { transform: scale(0); } to { transform: scale(1); } }
+.ld-pulse--hour { pointer-events: none; }
+.ld-pulse--late { animation-delay: 1s; }
+@media (prefers-reduced-motion: reduce) { .ld-flow, .ld-pulse--hour { display: none; } .ld-dot--pop { animation: none; } }
 .ld-line--subtle { opacity: 0.5; }
 .ld-line--rej { stroke: var(--rej-line); stroke-width: 1.75; }
 .ld-dot { fill: var(--good); stroke: var(--surface); stroke-width: 2.5; transition: r 0.2s; }

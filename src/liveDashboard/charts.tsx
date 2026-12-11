@@ -12,6 +12,7 @@
 //   • prefers-reduced-motion turns every animation off.
 
 import React, { useEffect, useId, useRef, useState } from 'react';
+import type { HourPlan } from '../utils/liveDashboard';
 import { BAND_COLORS, BAND_LABELS, efficiencyBand } from '../utils/lineEfficiency';
 
 // ─── Formatting ───────────────────────────────────────────────────────────────
@@ -459,6 +460,94 @@ export function TrendChart({ days, good, plan, rejected, achievement, rows, titl
                 { label: 'Plan', value: `${fmtInt(plan[hover])} pcs`, swatch: 'var(--plan)' },
                 { label: 'Rejections', value: rejected[hover] == null ? 'Not recorded' : `${fmtInt(rejected[hover])} pcs`, swatch: 'var(--rej-line)' },
                 { label: 'Achievement', value: fmtPct(achievement[hover]) },
+              ]}
+            />
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+// ─── Plan vs actual per hour of one production day ───────────────────────────
+// Hours nobody has saved yet have no point. The lines bridge a single empty
+// hour (lunch) but break over a longer gap (between shifts).
+export function HourlyPlanChart({ hours, nowAbs, title }: {
+  hours: HourPlan[]; nowAbs: number | null; title: string;
+}) {
+  const [ref, { width, height }] = useSize<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
+  const id = safeId(useId());
+  const p = useTween(hours.map((h) => h.plan ?? 0), 1100);
+  const a = useTween(hours.map((h) => h.actual ?? 0), 1100);
+  const [reveal] = useTween([1], 1600);
+  const max = niceMax(Math.max(1, ...hours.map((h) => Math.max(h.plan ?? 0, h.actual ?? 0))) * 1.1);
+  const rows: ValueRow[] = [
+    { label: 'Plan', values: hours.map((h) => fmtInt(h.plan)) },
+    { label: 'Actual', values: hours.map((h) => fmtInt(h.actual)) },
+    { label: 'Ach.', values: hours.map((h) => (h.achievementPct == null ? '—' : `${Math.round(h.achievementPct)}%`)) },
+  ];
+  const f = frame(width, height, hours.length, max, rows.length, undefined, Math.min(28, Math.max(18, height * 0.075)));
+  const saved = hours.map((h, i) => (h.plan == null ? -1 : i)).filter((i) => i >= 0);
+  const latest = saved[saved.length - 1];
+  const runs: number[][] = [];
+  saved.forEach((i, k) => {
+    if (k > 0 && i - saved[k - 1] <= 2) runs[runs.length - 1].push(i);
+    else runs.push([i]);
+  });
+  const planPt = (i: number): [number, number] => [f.cx(i), f.y(p[i] ?? 0)];
+  const actPt = (i: number): [number, number] => [f.cx(i), f.y(a[i] ?? 0)];
+  const now = nowAbs == null ? -1 : hours.findIndex((h) => nowAbs >= h.hourStartAbs && nowAbs < h.hourStartAbs + 60);
+  const h = hover != null ? hours[hover] : undefined;
+
+  return (
+    <div className="ld-chart" ref={ref}>
+      {!saved.length ? <div className="ld-empty">No hourly production saved today yet.</div> : width > 0 && height > 0 ? (
+        <>
+          <svg width={width} height={height} role="img" aria-label={title}>
+            <defs>
+              <linearGradient id={`${id}-area`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--good)" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="var(--good)" stopOpacity="0" />
+              </linearGradient>
+              <clipPath id={`${id}-reveal`}>
+                <rect x={0} y={0} width={f.m.left + (width - f.m.left) * reveal} height={height} />
+              </clipPath>
+            </defs>
+            {now >= 0 ? <rect className="ld-todayband" x={f.m.left + f.band * now} y={f.m.top} width={f.band} height={f.ih} /> : null}
+            <Axes f={f} days={hours.map((x) => ({ key: String(x.hourStartAbs), label: x.label, isToday: false }))} rows={rows} unit="pcs" hover={hover} />
+            <g clipPath={`url(#${id}-reveal)`}>
+              {runs.map((run) => (run.length > 1 ? (
+                <path key={`f${run[0]}`} d={`${smoothPath(run.map(actPt))}L${f.cx(run[run.length - 1])},${f.base}L${f.cx(run[0])},${f.base}Z`} fill={`url(#${id}-area)`} />
+              ) : null))}
+              {runs.map((run) => <path key={`p${run[0]}`} className="ld-line ld-line--hourplan" d={smoothPath(run.map(planPt))} />)}
+              {runs.map((run) => <path key={`a${run[0]}`} className="ld-line ld-line--houractual" d={smoothPath(run.map(actPt))} />)}
+              {/* A light travels along each line; pathLength makes the speed independent of the line's size. */}
+              {runs.filter((run) => run.length > 1).map((run) => (
+                <g key={`fl${run[0]}`} aria-hidden="true">
+                  <path className="ld-flow ld-flow--plan" pathLength={100} d={smoothPath(run.map(planPt))} />
+                  <path className="ld-flow ld-flow--actual" pathLength={100} d={smoothPath(run.map(actPt))} />
+                </g>
+              ))}
+              {saved.map((i) => <circle key={`pd${i}`} className="ld-dot ld-dot--pop" style={{ fill: 'var(--hour-plan)', animationDelay: `${i * 0.07}s` }} cx={planPt(i)[0]} cy={planPt(i)[1]} r={hover === i ? 10 : 8} />)}
+              {saved.map((i) => <circle key={`ad${i}`} className="ld-dot ld-dot--pop" style={{ animationDelay: `${0.15 + i * 0.07}s` }} cx={actPt(i)[0]} cy={actPt(i)[1]} r={hover === i ? 6 : 4.5} />)}
+            </g>
+            <g aria-hidden="true" key={`last${latest}`}>
+              <circle className="ld-pulse ld-pulse--hour" style={{ fill: 'var(--hour-plan)' }} cx={planPt(latest)[0]} cy={planPt(latest)[1]} r={9} />
+              <circle className="ld-pulse ld-pulse--hour ld-pulse--late" cx={actPt(latest)[0]} cy={actPt(latest)[1]} r={8} />
+            </g>
+            <HoverLayer f={f} n={hours.length} hover={hover} setHover={setHover} />
+          </svg>
+          {h && hover != null ? (
+            <Tooltip
+              f={f}
+              i={hover}
+              title={`${h.label}${hover === now ? ' (current hour)' : ''}`}
+              lines={h.plan == null ? [{ label: 'Production', value: 'Not saved' }] : [
+                { label: 'Plan', value: `${fmtInt(h.plan)} pcs`, swatch: 'var(--hour-plan)' },
+                { label: 'Actual (good)', value: `${fmtInt(h.actual)} pcs`, swatch: 'var(--good)' },
+                { label: 'Achievement', value: fmtPct(h.achievementPct) },
+                { label: 'Lines reported', value: fmtInt(h.lineCount) },
               ]}
             />
           ) : null}

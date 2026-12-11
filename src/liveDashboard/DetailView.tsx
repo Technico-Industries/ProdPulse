@@ -11,15 +11,16 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LiveWeekData } from './useLiveWeekData';
 import {
   BreakdownRow, DashboardRecord, DaySummary, RejectionEntry,
-  daySeries, dashboardDays, groupQty, productionBreakdown, reasonLabel, rejectionsPerDay,
+  daySeries, dashboardDays, groupQty, hourlyPlan, productionBreakdown, reasonLabel, rejectionsPerDay,
 } from '../utils/liveDashboard';
 import type { DowntimeInterval } from '../utils/downtime';
 import { downtimeByReason } from '../utils/downtime';
-import { AnimatedText, BarChart, DayPoint, Donut, Heatmap, LineTrendChart, PlanActualChart, useTween, ReasonBars, TrendChart, fmtInt, fmtMinutes, fmtPct } from './charts';
+import { millisToProductionDayMinute } from '../utils/productionDay';
+import { AnimatedText, BarChart, DayPoint, Donut, Heatmap, HourlyPlanChart, LineTrendChart, PlanActualChart, useTween, ReasonBars, TrendChart, fmtInt, fmtMinutes, fmtPct } from './charts';
 
 export type DetailKind =
   | 'good' | 'achievement' | 'rejToday' | 'lossToday' | 'downtimeToday' | 'week'
-  | 'trend' | 'planActual' | 'stopped' | 'rejPerDay' | 'rejTypes' | 'lossPerDay' | 'downtime';
+  | 'hourly' | 'planActual' | 'stopped' | 'rejPerDay' | 'rejTypes' | 'lossPerDay' | 'downtime';
 export type DetailKey = { kind: DetailKind } | { kind: 'line'; lineId: string };
 
 type Tone = 'good' | 'reject' | 'loss';
@@ -488,9 +489,44 @@ export default function DetailView({ data, detail, days, dayLabel, onClose }: {
       </>;
       break;
 
+    case 'hourly': {
+      const hours = hourlyPlan(recsToday, T);
+      title = 'Plan vs actual per hour · today';
+      scope = `Production day ${dayLabel(T)} · hours saved so far`;
+      stats = <>
+        <Stat label="Good production" value={`${fmtInt(today.goodProduction)} pcs`} sub={`Plan ${fmtInt(today.plan)} pcs`} />
+        <Stat label="Achievement" value={fmtPct(today.achievementPct)} sub="Good ÷ plan" />
+        <Stat label="Short of plan" value={`${fmtInt(today.lossParts)} pcs`} tone="loss" />
+        <Stat label="Lines producing" value={fmtInt(linesProducing)} />
+      </>;
+      body = <>
+        <DPanel title="Plan vs actual per hour" meta="Amber = plan · blue = actual" wide chart>
+          <HourlyPlanChart title="Plan versus actual good production per hour, today" hours={hours} nowAbs={millisToProductionDayMinute(T, data.nowMs)} />
+        </DPanel>
+        <DPanel title="Per hour" wide>
+          <Table
+            empty="No hourly production saved today yet."
+            head={['Hour', 'Plan', 'Actual', 'Difference', 'Ach.', 'Lines']}
+            rows={hours.filter((h) => h.plan != null).map((h) => {
+              const diff = (h.actual ?? 0) - (h.plan ?? 0);
+              return {
+                key: String(h.hourStartAbs),
+                cells: [
+                  h.label, fmtInt(h.plan), fmtInt(h.actual), `${diff > 0 ? '+' : ''}${fmtInt(diff)}`,
+                  <span className={achClass(h.achievementPct)}>{fmtPct(h.achievementPct)}</span>, fmtInt(h.lineCount),
+                ],
+              };
+            })}
+          />
+        </DPanel>
+        <DPanel title="By line · today" wide><ProductionTable rows={byLineToday} label={lineName} first="Line" /></DPanel>
+        <DPanel title="By shift · today" wide><ProductionTable rows={byShiftToday} label={shiftName} first="Shift" /></DPanel>
+      </>;
+      break;
+    }
+
     case 'week':
-    case 'trend':
-      title = detail.kind === 'week' ? 'Last 7 days' : 'Production trend · last 7 days';
+      title = 'Last 7 days';
       scope = `${dayLabel(data.fromKey)} – ${dayLabel(T)} · per day, line and shift`;
       stats = <>
         <Stat label="Good production" value={`${fmtInt(week.totals.goodProduction)} pcs`} sub={`Plan ${fmtInt(week.totals.plan)} pcs`} />

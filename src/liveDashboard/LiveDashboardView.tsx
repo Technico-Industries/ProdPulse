@@ -10,9 +10,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import type { LiveFilter, LiveWeekData } from './useLiveWeekData';
 import { PLANTS, WORKSHOPS } from '../constants/lineOptions';
 import {
-  AnimatedNumber, BarChart, DayPoint, Gauge, LineTrendChart, PlanActualChart, ReasonBars, RejectionTypeBars, RotatingPanel,
-  Sparkline, StoppedLinesBoard, TrendChart, fmtInt, fmtMinutes, fmtPct, openProps, useFlash,
+  AnimatedNumber, BarChart, DayPoint, Gauge, HourlyPlanChart, LineTrendChart, PlanActualChart, ReasonBars, RejectionTypeBars, RotatingPanel,
+  Sparkline, StoppedLinesBoard, fmtInt, fmtMinutes, fmtPct, openProps, useFlash,
 } from './charts';
+import { hourlyPlan } from '../utils/liveDashboard';
+import { millisToProductionDayMinute } from '../utils/productionDay';
 import DetailView, { DetailKey } from './DetailView';
 import { LIVE_DASHBOARD_CSS } from './styles';
 import Pager from './Pager';
@@ -249,29 +251,19 @@ export default function LiveDashboardView({ data, deniedMessage, filter, onFilte
         <div className="ld-grid">
           <Panel
             className="ld-span2"
-            title="Production trend · last 7 days"
-            onOpen={open('trend')}
+            title="Plan vs actual per hour · today"
+            onOpen={open('hourly')}
             legend={
               <span className="ld-legend">
-                <span><i className="ld-sw ld-sw--good" />Good production</span>
-                <span><i className="ld-sw ld-sw--plan" />Plan</span>
-                <span><i className="ld-sw ld-sw--rej" />Rejections</span>
-                <span><i className="ld-sw ld-sw--today" />Today (in progress)</span>
+                <span><i className="ld-sw ld-sw--hourplan" />Plan</span>
+                <span><i className="ld-sw ld-sw--good" />Actual</span>
               </span>
             }
           >
-            <TrendChart
-              title="Good production, plan and rejections per production day, last 7 days"
-              days={days}
-              good={series('goodProduction')}
-              plan={series('plan')}
-              rejected={week.days.map((d) => d.rejectedParts)}
-              achievement={week.days.map((d) => d.achievementPct)}
-              rows={[
-                { label: 'Good', values: week.days.map((d) => fmtInt(d.goodProduction)) },
-                { label: 'Plan', values: week.days.map((d) => fmtInt(d.plan)) },
-                { label: 'Ach.', values: week.days.map((d) => fmtPct(d.achievementPct)) },
-              ]}
+            <HourlyPlanChart
+              title="Plan versus actual good production per hour, today"
+              hours={hourlyPlan(week.records, data.todayKey)}
+              nowAbs={millisToProductionDayMinute(data.todayKey, data.nowMs)}
             />
           </Panel>
 

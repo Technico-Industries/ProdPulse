@@ -29,7 +29,7 @@ import {
   downtimeSessionKey,
 } from './downtime';
 import { LiveSession, currentStop, formatStopReason, recordsForSession } from './lineEfficiency';
-import { buildSlots, scheduleProfileFor } from './productionSchedule';
+import { SHIFT_A_START, SHIFT_B_START, buildSlots, scheduleProfileFor } from './productionSchedule';
 import {
   LinePartsLookup,
   RunningLineCard,
@@ -54,6 +54,9 @@ export interface DashboardRecord {
   lossParts: number | null;
   rejections: number | null;
   stopEvents: DowntimeRecordStopLike[] | null;
+  // Clock hour the slot belongs to, in minutes of the production day (Shift B
+  // after midnight = +1440). null when the record doesn't say.
+  hourStartAbs?: number | null;
 }
 
 export interface DaySummary {
@@ -110,7 +113,19 @@ export function toDashboardRecord(id: string, data: any, createdAtMs: number | n
     lossParts: num(data?.lossParts),
     rejections: num(data?.rejections),
     stopEvents: Array.isArray(data?.stopEvents) ? data.stopEvents : null,
+    hourStartAbs: recordHourStart(data, shift),
   };
+}
+
+// The record's nominal hour; older records fall back to their slot's start,
+// then to the slot index (one slot per hour from the shift start, 7 or 19).
+function recordHourStart(data: any, shift: string): number | null {
+  const hour = num(data?.hourStartMinutesAbs);
+  if (hour != null) return hour;
+  const start = num(data?.slotStartMinutesAbs);
+  if (start != null) return Math.floor(start / 60) * 60;
+  const index = num(data?.slotIndex);
+  return index != null ? (shift === 'B' ? SHIFT_B_START : SHIFT_A_START) + index * 60 : null;
 }
 
 function figuresOf(records: DashboardRecord[], downtimeMinutes: number): Figures {
@@ -188,6 +203,47 @@ export function daySeries(days: string[], todayKey: string, records: DashboardRe
     isToday: d === todayKey,
     ...figuresOf(byDay.get(d)!, downtimeByDay.get(d) ?? 0),
   }));
+}
+
+// ─── Plan vs actual per hour (one production day) ────────────────────────────
+
+export interface HourPlan {
+  hourStartAbs: number;
+  label: string;                  // "7–8" (24-hour clock)
+  plan: number | null;            // Σ expectedParts; null = nothing saved for this hour
+  actual: number | null;          // Σ producedThisSlot
+  achievementPct: number | null;
+  lineCount: number;              // lines that saved this hour
+}
+
+// Consecutive hours from the day's first saved hour (7:00 when nothing is
+// saved yet) to its last, at least one 9-hour shift. Every saved slot counts
+// in its own clock hour, both shifts and all lines together.
+export function hourlyPlan(records: DashboardRecord[], productionDate: string): HourPlan[] {
+  const byHour = new Map<number, DashboardRecord[]>();
+  records.forEach((r) => {
+    if (r.productionDate !== productionDate || r.hourStartAbs == null) return;
+    const list = byHour.get(r.hourStartAbs);
+    if (list) list.push(r);
+    else byHour.set(r.hourStartAbs, [r]);
+  });
+  const saved = Array.from(byHour.keys());
+  const first = saved.length ? Math.min(...saved) : SHIFT_A_START;
+  const last = Math.max(first + 8 * 60, ...saved);
+  const out: HourPlan[] = [];
+  for (let h = first; h <= last; h += 60) {
+    const recs = byHour.get(h);
+    const f = recs ? figuresOf(recs, 0) : null;
+    out.push({
+      hourStartAbs: h,
+      label: `${clockLabel(h)}–${clockLabel(h + 60)}`,
+      plan: f ? f.plan : null,
+      actual: f ? f.goodProduction : null,
+      achievementPct: f ? f.achievementPct : null,
+      lineCount: recs ? new Set(recs.map((r) => r.lineId ?? '—')).size : 0,
+    });
+  }
+  return out;
 }
 
 // ─── Drill-down breakdowns (card detail views) ───────────────────────────────
