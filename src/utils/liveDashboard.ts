@@ -507,6 +507,7 @@ export function toRunningRecord(id: string, r: any): RunningRecord {
     partName: r?.partName ?? null,
     slotIndex: num(r?.slotIndex),
     partSegment: r?.partSegment ?? null,
+    trackIndex: typeof r?.trackIndex === 'number' ? r.trackIndex : null,
     createdAtMs: timestampToMillis(r?.createdAt),
     updatedAtMs: timestampToMillis(r?.updatedAt),
   };
@@ -524,7 +525,7 @@ export function filledSlotIndices(s: RunningSession, records: RunningRecord[]): 
   const out = new Set(s.savedSlotIndices);
   if (s.productionDate) {
     const own: RestoreRecord[] = records
-      .filter((r) => r.lineId === s.lineId && r.productionDate === s.productionDate && r.shift === s.shift)
+      .filter((r) => r.lineId === s.lineId && r.productionDate === s.productionDate && r.shift === s.shift && (r.trackIndex ?? 1) === s.trackIndex)
       .map((r) => ({
         id: r.id ?? '',
         slotIndex: r.slotIndex ?? null,
@@ -537,7 +538,7 @@ export function filledSlotIndices(s: RunningSession, records: RunningRecord[]): 
         createdAtMs: r.createdAtMs ?? null,
         updatedAtMs: r.updatedAtMs ?? null,
       }));
-    pickSlotRecords(own, { productionDate: s.productionDate, lineId: s.lineId, shift: s.shift }, s.startedAtMs)
+    pickSlotRecords(own, { productionDate: s.productionDate, lineId: s.lineId, shift: s.shift, track: s.trackIndex }, s.startedAtMs)
       .forEach((segs, i) => {
         if (segs.full || (segs.before && segs.after)) out.add(i);
       });
@@ -558,13 +559,17 @@ export function liveLines(input: {
     const parsed = parseRunningSession(s.id, s.data);
     return { ...parsed, savedSlotIndices: filledSlotIndices(parsed, input.records) };
   });
-  const rawById = new Map(input.sessions.map((s) => [parseRunningSession(s.id, s.data).lineId, s.data]));
+  const rawKey = (lineId: string, track: number) => `${lineId}|${track}`;
+  const rawById = new Map(input.sessions.map((s) => {
+    const p = parseRunningSession(s.id, s.data);
+    return [rawKey(p.lineId, p.trackIndex), s.data];
+  }));
   const cards = buildRunningLineCards(sessions, input.records, input.partsByLine, input.nowMs);
   return cards.map((card) => {
     const s = card.session;
-    const raw = rawById.get(card.lineId);
+    const raw = rawById.get(rawKey(card.lineId, s.trackIndex));
     const own = recordsForSession(
-      { lineId: s.lineId, lineName: s.lineName, shift: s.shift, productionDate: s.productionDate, lineStopped: s.lineStopped, stopsBySlot: null, startedAtMs: null, updatedAtMs: null },
+      { lineId: s.lineId, lineName: s.lineName, shift: s.shift, productionDate: s.productionDate, lineStopped: s.lineStopped, stopsBySlot: null, startedAtMs: null, updatedAtMs: null, trackIndex: s.trackIndex },
       input.records
     );
     const bySlot = new Map<number, { produced: number; expected: number }>();

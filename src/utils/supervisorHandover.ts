@@ -34,6 +34,7 @@
 import { EfficiencyRecord, efficiencyOf, recordsForSession } from './lineEfficiency';
 import { ShiftCode, TimeInterval, buildSlots, scheduleProfileFor } from './productionSchedule';
 import { isProductionDayKey, millisToProductionDayMinute, resolveSessionProductionDate, timestampToMillis } from './productionDay';
+import { trackOf } from './weldingMultiPart';
 
 // ─── Session doc → running session ───────────────────────────────────────────
 
@@ -55,6 +56,8 @@ export interface RunningSession {
   productionStartAbs: number | null;
   plannedProductionTotal: number | null;
   selectedPartIndex: number;
+  // Bawal 1 → Welding multi-part track (utils/weldingMultiPart); 1 otherwise.
+  trackIndex: number;
   changeovers: { slotIndex: number; startAbs: number; endAbs: number; newPartIndex: number }[];
   savedSlotIndices: number[];
   deletedSlotIndices: number[];
@@ -101,6 +104,7 @@ export function parseRunningSession(docId: string, d: any): RunningSession {
     productionStartAbs: finite(d?.productionStartMinutesAbs),
     plannedProductionTotal: finite(d?.plannedProductionTotal),
     selectedPartIndex: finite(d?.selectedPartIndex) ?? 0,
+    trackIndex: trackOf(d),
     changeovers,
     savedSlotIndices: indexList(d?.savedSlotIndices),
     deletedSlotIndices: indexList(d?.deletedSlotIndices),
@@ -233,7 +237,7 @@ export function buildRunningLineCards(
 ): RunningLineCard[] {
   const cards = sessions.map((s): RunningLineCard => {
     const own = recordsForSession(
-      { lineId: s.lineId, lineName: s.lineName, shift: s.shift, productionDate: s.productionDate, lineStopped: s.lineStopped, stopsBySlot: null, startedAtMs: s.startedAtMs, updatedAtMs: s.updatedAtMs },
+      { lineId: s.lineId, lineName: s.lineName, shift: s.shift, productionDate: s.productionDate, lineStopped: s.lineStopped, stopsBySlot: null, startedAtMs: s.startedAtMs, updatedAtMs: s.updatedAtMs, trackIndex: s.trackIndex },
       records
     );
     const totals = efficiencyOf(own);

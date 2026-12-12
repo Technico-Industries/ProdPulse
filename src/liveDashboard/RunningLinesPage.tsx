@@ -340,7 +340,7 @@ export default function RunningLinesPage({ lines, active, onOpenLine }: { lines:
             ...(rowPx ? { ['--row-min' as any]: `${Math.floor(rowPx)}px` } : null),
           }}
         >
-          {lines.map((l, i) => <LineTile key={l.card.lineId} line={l} now={now} dense={dense} order={i} onOpen={onOpenLine ? () => onOpenLine(l.card.lineId) : undefined} />)}
+          {lines.map((l, i) => <LineTile key={`${l.card.lineId}|${l.card.session.trackIndex}`} line={l} now={now} dense={dense} order={i} onOpen={onOpenLine ? () => onOpenLine(l.card.lineId) : undefined} />)}
         </div>
       ) : (
         <div className="ld-empty">No line is in production right now. Lines appear here as soon as a supervisor starts a session.</div>

@@ -65,6 +65,7 @@ import AppDrawer from '../components/AppDrawer';
 import { PROD_AI_BUTTON_CLEARANCE } from '../utils/prodAIPanelLayout';
 import { ADMIN_MENU_ITEMS } from '../constants/adminMenu';
 import { counterQuality } from '../utils/qualityMetrics';
+import { otHoursTotal } from '../utils/otHours';
 import {
   DowntimeSessionLike,
   DowntimeSessionSource,
@@ -112,6 +113,10 @@ interface ProductionRecord {
   operatorCount: number;
   productiveMinutes: number | null;
   createdAtMs: number | null;
+  // OT hours (utils/otHours): stored on newer records, else from the slot window.
+  otHours: number | null;
+  slotEndMinutesAbs: number | null;
+  hourStartMinutesAbs: number | null;
 }
 
 // ─── Date helpers (identical to GenerateReportScreen's) ───────────────────────
@@ -484,6 +489,9 @@ export default function AdminOverviewScreen() {
             : data.operatorCount ?? 0,
           productiveMinutes: data.productiveMinutes ?? null,
           createdAtMs: data.createdAt?.toMillis ? data.createdAt.toMillis() : null,
+          otHours: typeof data.otHours === 'number' ? data.otHours : null,
+          slotEndMinutesAbs: typeof data.slotEndMinutesAbs === 'number' ? data.slotEndMinutesAbs : null,
+          hourStartMinutesAbs: typeof data.hourStartMinutesAbs === 'number' ? data.hourStartMinutesAbs : null,
         };
       });
       setRecords(mapped);
@@ -622,7 +630,7 @@ export default function AdminOverviewScreen() {
   // ── Active sessions, live — only for downtime: their stopsBySlot holds
   // stops on slots that haven't been saved to productionRecords yet.
   const [activeSessions, setActiveSessions] = useState<(DowntimeSessionLike & {
-    plant: string | null; workshop: string | null; division: string | null;
+    plant: string | null; workshop: string | null; division: string | null; otHours: number | null;
   })[]>([]);
   useEffect(() => {
     return onSnapshot(
@@ -639,6 +647,7 @@ export default function AdminOverviewScreen() {
               plant: data.plant ?? null,
               workshop: data.workshop ?? null,
               division: data.division ?? null,
+              otHours: typeof data.otHours === 'number' ? data.otHours : null,
             };
           })
         );
@@ -733,8 +742,10 @@ export default function AdminOverviewScreen() {
       linesRunning: lineIds.size,
       shifts: Array.from(shifts).sort(),
       recordCount: filteredRecords.length,
+      // OT hours of the day: per line + shift, saved records and running sessions.
+      ot: otHoursTotal(filteredRecords, filteredSessions),
     };
-  }, [filteredRecords, downtimeMinutes]);
+  }, [filteredRecords, filteredSessions, downtimeMinutes]);
 
   // ── Quality — the rejection counter on the same filtered records as
   // production. Every quality/rejection figure on screen reads from this one
@@ -1066,7 +1077,12 @@ export default function AdminOverviewScreen() {
                 <KpiTile label="PCS / Man-Hour" value={`${metrics.pcsPerManHour}`} width={kpiWidth} />
                 <KpiTile label="Operator Hours" value={`${metrics.operatorHours}`} width={kpiWidth} />
                 <KpiTile label="Lines Running" value={`${metrics.linesRunning}`} width={kpiWidth} />
-                <KpiTile label="Slot Records" value={formatInt(metrics.recordCount)} width={kpiWidth} />
+                <KpiTile
+                  label={metrics.ot.lineShifts > 0 ? `OT Hours · ${metrics.ot.lineShifts} line${metrics.ot.lineShifts === 1 ? '' : 's'}` : 'OT Hours'}
+                  value={`${metrics.ot.hours} h`}
+                  color={metrics.ot.hours > 0 ? '#F2A93B' : undefined}
+                  width={kpiWidth}
+                />
               </View>
 
               {/* Achievement and Efficiency are one and the same figure in

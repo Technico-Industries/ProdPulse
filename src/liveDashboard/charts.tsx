@@ -915,8 +915,9 @@ export function StoppedLinesBoard({ lines, activeCount }: {
   }
   return (
     <ul className="ld-stopped">
-      {lines.map((l) => (
-        <li key={l.lineId}>
+      {lines.map((l, i) => (
+        // A Bawal 1 Welding line running several parts can be listed once per part.
+        <li key={`${l.lineId}|${i}`}>
           <span className="ld-stopped__dot" aria-hidden="true" />
           <span className="ld-stopped__main">
             <b>{l.lineName}</b>

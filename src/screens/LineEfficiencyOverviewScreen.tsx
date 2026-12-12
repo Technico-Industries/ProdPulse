@@ -170,7 +170,15 @@ function DetailBlocks({
 }) {
   const last = lastSavedSlot(card.slots);
   const blocks: [string, string][] = [
-    ['Last slot', last ? `${last.label} · ${last.pcs.toLocaleString()} pcs` : 'No slot yet'],
+    [
+      'Last slot',
+      !last
+        ? 'No slot yet'
+        : card.lastSlotParts.length > 1
+          // Bawal 1 Welding, several parts at once: each part's own count.
+          ? `${last.label}\n${card.lastSlotParts.map((p) => `${p.partName}: ${p.pcs.toLocaleString()} pcs`).join('\n')}`
+          : `${last.label} · ${last.pcs.toLocaleString()} pcs`,
+    ],
     [
       'Rejection',
       card.rejections == null
@@ -186,7 +194,7 @@ function DetailBlocks({
           <Text style={styles.blockLabel} numberOfLines={1}>
             {label}
           </Text>
-          <Text style={styles.blockValue} numberOfLines={2}>
+          <Text style={styles.blockValue} numberOfLines={label === 'Last slot' ? 1 + Math.max(1, card.lastSlotParts.length) : 2}>
             {value}
           </Text>
         </View>
@@ -601,6 +609,8 @@ export default function LineEfficiencyOverviewScreen() {
               producedThisSlot: data.producedThisSlot ?? null,
               slotIndex: typeof data.slotIndex === 'number' ? data.slotIndex : null,
               partSegment: data.partSegment ?? null,
+              trackIndex: typeof data.trackIndex === 'number' ? data.trackIndex : null,
+              partName: data.partName ?? null,
               createdAtMs: toMillis(data.createdAt),
               updatedAtMs: toMillis(data.updatedAt),
               // Rejection counter, for the expanded card (null on legacy records).

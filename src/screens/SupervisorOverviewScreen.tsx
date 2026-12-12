@@ -79,7 +79,8 @@ import { useAuthStore } from '../stores/authStore';
 import { SUPERVISOR_MENU_ITEMS } from '../constants/supervisorMenu';
 import AppDrawer from '../components/AppDrawer';
 import { DowntimeStop, formatDowntimeMinutes, isAnyStopRunning, sessionDowntimeMinutes } from '../utils/downtime';
-import { isSupervisorsSession } from '../utils/supervisorHandover';
+import { currentModel, isSupervisorsSession, parseRunningSession, sessionNowAbs } from '../utils/supervisorHandover';
+import { isMultiPartWeldingLine, trackOf } from '../utils/weldingMultiPart';
 import {
   ShiftScopedSession,
   normalizeShift,
@@ -97,6 +98,13 @@ interface StopEventRecord {
 // The subset of RecordProductionScreen's ActiveSessionDoc this screen reads.
 // Field names are that doc's, unchanged.
 interface ActiveSession {
+  // activeSessions doc id — unique per running session. A Bawal 1 Welding
+  // line running several parts has one session (track) per part.
+  docId: string;
+  trackIndex: number;
+  // Starting part + changeovers, for the part running now (currentModel).
+  selectedPartIndex: number;
+  changeovers: { slotIndex: number; startAbs: number; endAbs: number; newPartIndex: number }[];
   lineId: string;
   lineName: string | null;
   plant: string | null;
@@ -121,6 +129,7 @@ interface ProductionRecord {
   lineId: string | null;
   lineName: string | null;
   partName: string | null;
+  trackIndex: number; // Bawal 1 Welding multi-part track; 1 otherwise
   productionDate: string | null;
   expectedParts: number | null;
   producedThisSlot: number | null;
@@ -284,6 +293,25 @@ export default function SupervisorOverviewScreen() {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
+  // Part names per line, for the part shown on Bawal 1 Welding cards.
+  // Optional — without it the newest saved record's part name is used.
+  const [partsByLine, setPartsByLine] = useState<Record<string, { name: string }[]>>({});
+  useEffect(() => {
+    getDocs(collection(db, 'productionLines'))
+      .then((snap) => {
+        const map: Record<string, { name: string }[]> = {};
+        snap.docs.forEach((d) => {
+          const data: any = d.data();
+          const parts =
+            Array.isArray(data.parts) && data.parts.length ? data.parts :
+            Array.isArray(data.models) && data.models.length ? data.models :
+            Array.isArray(data.partsList) ? data.partsList : [];
+          map[d.id] = parts.map((p: any) => ({ name: p?.name ?? p?.partName ?? '' }));
+        });
+        setPartsByLine(map);
+      })
+      .catch((e) => console.warn('[SupervisorOverview] productionLines read failed', e));
+  }, []);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
 
@@ -313,7 +341,12 @@ export default function SupervisorOverviewScreen() {
         const mine: ActiveSession[] = snap.docs
           .map((d) => {
             const data: any = d.data();
+            const running = parseRunningSession(d.id, data);
             return {
+              docId: d.id,
+              trackIndex: running.trackIndex,
+              selectedPartIndex: running.selectedPartIndex,
+              changeovers: running.changeovers,
               lineId: data.lineId ?? d.id,
               lineName: data.lineName ?? null,
               plant: data.plant ?? null,
@@ -339,7 +372,7 @@ export default function SupervisorOverviewScreen() {
           // Lines this supervisor started, plus lines they continued for
           // another supervisor (utils/supervisorHandover).
           .filter((s: any) => isSupervisorsSession({ startedBy: { uid: s._uid, name: null }, contributorUids: s._contributors }, user.uid))
-          .sort((a, b) => (a.lineName ?? '').localeCompare(b.lineName ?? ''));
+          .sort((a, b) => (a.lineName ?? '').localeCompare(b.lineName ?? '') || a.trackIndex - b.trackIndex);
         setSessions(mine);
         setSessionsLoading(false);
         setSessionsError(null);
@@ -375,7 +408,7 @@ export default function SupervisorOverviewScreen() {
   const fetchSignature = useMemo(
     () =>
       sessions
-        .map((s) => `${s.lineId}:${s.productionDate}:${s.shift}:${s.updatedAtMs ?? 0}`)
+        .map((s) => `${s.docId}:${s.productionDate}:${s.shift}:${s.updatedAtMs ?? 0}`)
         .sort()
         .join('|'),
     [sessions]
@@ -415,6 +448,7 @@ export default function SupervisorOverviewScreen() {
               lineId: data.lineId ?? null,
               lineName: data.lineName ?? null,
               partName: data.partName ?? null,
+              trackIndex: trackOf(data),
               productionDate: data.productionDate ?? null,
               expectedParts: data.expectedParts ?? null,
               producedThisSlot: data.producedThisSlot ?? null,
@@ -470,10 +504,11 @@ export default function SupervisorOverviewScreen() {
     return () => clearInterval(id);
   }, [anyLineStopped, sessions]);
 
-  // Per line: downtime of that line's session doc.
+  // Per session (line, or one part of a multi-part welding line): downtime
+  // of that session doc.
   const downtimeByLine = useMemo(() => {
     const map = new Map<string, number>();
-    sessions.forEach((s) => map.set(s.lineId, sessionDowntimeMinutes(s.stopsBySlot, nowMs)));
+    sessions.forEach((s) => map.set(s.docId, sessionDowntimeMinutes(s.stopsBySlot, nowMs)));
     return map;
   }, [sessions, nowMs]);
 
@@ -486,21 +521,39 @@ export default function SupervisorOverviewScreen() {
   }, [records, downtimeByLine]);
 
   const byLine = useMemo(() => {
+    // Keyed by line + part track: each part running on a Bawal 1 Welding
+    // line gets only its own records (single-part lines are track 1).
+    const trackKey = (lineId: string, track: number) => `${lineId}|${track}`;
     const recordsByLine = new Map<string, ProductionRecord[]>();
     records.forEach((r) => {
       if (!r.lineId) return;
-      const list = recordsByLine.get(r.lineId);
+      const key = trackKey(r.lineId, r.trackIndex);
+      const list = recordsByLine.get(key);
       if (list) list.push(r);
-      else recordsByLine.set(r.lineId, [r]);
+      else recordsByLine.set(key, [r]);
     });
     // Driven by the SESSION list, not by the records — a line that has just
     // started and has no saved slot yet must still appear, showing zeros
     // against its plan rather than vanishing.
-    return sessions.map((s) => ({
-      session: s,
-      totals: { ...aggregate(recordsByLine.get(s.lineId) ?? []), downtimeMinutes: downtimeByLine.get(s.lineId) ?? 0 },
-    }));
-  }, [sessions, records, downtimeByLine]);
+    return sessions.map((s) => {
+      const own = recordsByLine.get(trackKey(s.lineId, s.trackIndex)) ?? [];
+      // Part name shown on Bawal 1 Welding cards: the part running now
+      // (after any changeover), else the newest saved record's part.
+      const partName = isMultiPartWeldingLine(s)
+        ? currentModel(
+            { ...parseRunningSession(s.docId, {}), selectedPartIndex: s.selectedPartIndex, changeovers: s.changeovers },
+            partsByLine[s.lineId],
+            sessionNowAbs(s.productionDate, nowMs),
+            own
+          )
+        : null;
+      return {
+        session: s,
+        partName,
+        totals: { ...aggregate(own), downtimeMinutes: downtimeByLine.get(s.docId) ?? 0 },
+      };
+    });
+  }, [sessions, records, downtimeByLine, partsByLine, nowMs]);
 
   // Shift plan across the active lines — read straight off each session doc's
   // plannedProductionTotal, which RecordProductionScreen already computed.
@@ -755,9 +808,9 @@ export default function SupervisorOverviewScreen() {
                   </View>
 
                   <View style={styles.lineGrid}>
-                    {byLine.map(({ session: s, totals: t }) => (
+                    {byLine.map(({ session: s, totals: t, partName }) => (
                       <Pressable
-                        key={s.lineId}
+                        key={s.docId}
                         onPress={() => navigation.navigate('RecordProduction', { lineId: s.lineId, requestedAt: Date.now() })}
                         style={({ pressed }) => [
                           styles.lineCard,
@@ -773,6 +826,11 @@ export default function SupervisorOverviewScreen() {
                             <Text style={styles.lineName} numberOfLines={1}>
                               {s.lineName ?? 'Unnamed line'}
                             </Text>
+                            {partName ? (
+                              <Text style={styles.linePart} numberOfLines={1}>
+                                Part: {partName}
+                              </Text>
+                            ) : null}
                             <Text style={styles.lineMeta} numberOfLines={1}>
                               {[s.division, s.workshop].filter(Boolean).join(' • ') || '—'}
                             </Text>
@@ -983,6 +1041,7 @@ const styles = StyleSheet.create({
   lineCardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   lineName: { color: '#ECEFF2', fontSize: 15.5, fontWeight: '800' },
   lineMeta: { color: '#8A96A3', fontSize: 11.5, marginTop: 2 },
+  linePart: { color: '#F2A93B', fontSize: 12.5, fontWeight: '700', marginTop: 2 },
   runningBadge: {
     flexDirection: 'row',
     alignItems: 'center',

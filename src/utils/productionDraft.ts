@@ -35,15 +35,19 @@ export interface ProductionSlotIdentity {
   shift: string;
   slotIndex: number;
   segment: SlotSegment;
+  // Bawal 1 → Welding multi-part track (utils/weldingMultiPart). Missing or
+  // 1 = the line's only / first part, whose IDs are unchanged.
+  track?: number;
 }
 
 // Deterministic doc ID. Each part is URI-encoded, so it can never contain
 // '/' (illegal in an ID) or the '|' separator — distinct identities can't
-// collide.
+// collide. A track ≥ 2 adds `t{n}`, so parts running side by side on one
+// line each get their own record for the same hour.
 export function productionRecordId(id: ProductionSlotIdentity): string {
-  return ['pr', id.productionDate, id.lineId, id.shift, String(id.slotIndex), id.segment]
-    .map((v) => encodeURIComponent(v))
-    .join('|');
+  const parts = ['pr', id.productionDate, id.lineId, id.shift, String(id.slotIndex), id.segment];
+  if (id.track != null && id.track > 1) parts.push(`t${id.track}`);
+  return parts.map((v) => encodeURIComponent(v)).join('|');
 }
 
 // The fields of a production-record UPDATE: `keepWhenNull` fields that are
@@ -640,7 +644,7 @@ const SESSION_START_GRACE_MS = 60_000;
 // one slot, never a duplicate.
 export function pickSlotRecords(
   records: RestoreRecord[],
-  identity: { productionDate: string; lineId: string; shift: string },
+  identity: { productionDate: string; lineId: string; shift: string; track?: number },
   sessionStartedAtMs: number | null
 ): Map<number, Partial<Record<SlotSegment, RestoreRecord>>> {
   const groups = new Map<string, RestoreRecord[]>();
@@ -672,7 +676,7 @@ export function pickSlotRecords(
 export function fillFromRecords(
   data: SessionSlotData,
   records: RestoreRecord[],
-  identity: { productionDate: string; lineId: string; shift: string },
+  identity: { productionDate: string; lineId: string; shift: string; track?: number },
   sessionStartedAtMs: number | null,
   split: Set<number>
 ): number {
@@ -734,7 +738,7 @@ export interface RestoreInput {
   draft: ProductionDraft | null;
   // null = the records could not be loaded — saved markers are then trusted as stored.
   records: RestoreRecord[] | null;
-  identity: { productionDate: string; lineId: string; shift: string };
+  identity: { productionDate: string; lineId: string; shift: string; track?: number };
   sessionStartedAtMs: number | null;
   // Slots split into BEFORE/AFTER by the given changeovers.
   splitSlotsFor: (changeovers: SessionSlotData['changeovers']) => Set<number>;

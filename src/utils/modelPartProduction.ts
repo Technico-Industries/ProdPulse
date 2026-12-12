@@ -125,6 +125,7 @@ export interface MPRecord {
   slotIndex: number | null;
   slotLabel: string | null;
   partSegment: 'before' | 'after' | null;
+  trackIndex?: number | null; // Bawal 1 Welding multi-part track (utils/weldingMultiPart)
   productionDate: string | null;
   expectedParts: number | null;
   producedThisSlot: number | null;
@@ -153,6 +154,7 @@ export function mapProductionRecord(id: string, data: any): MPRecord {
     slotIndex: finite(data?.slotIndex),
     slotLabel: data?.slotLabel ?? null,
     partSegment: seg === 'before' || seg === 'after' ? seg : null,
+    trackIndex: finite(data?.trackIndex),
     productionDate: isProductionDayKey(data?.productionDate) ? data.productionDate : null,
     expectedParts: finite(data?.expectedParts),
     producedThisSlot: finite(data?.producedThisSlot),

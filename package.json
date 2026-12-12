@@ -67,8 +67,10 @@
     "test:ai": "tsx functions/test/prodPulseAI.test.ts",
     "test:cors": "tsx functions/test/cors.test.ts",
     "test:child-rejection": "tsx scripts/testChildRejection.ts",
+    "test:welding-multi-part": "tsx scripts/testWeldingMultiPart.ts",
     "build": "expo export --platform web",
-    "test:rules": "firebase emulators:exec --only firestore --project demo-technico-rules \"tsx tests/firestore-rules/rules.test.ts\""
+    "test:rules": "firebase emulators:exec --only firestore --project demo-technico-rules \"tsx tests/firestore-rules/rules.test.ts\"",
+    "test:ot-hours": "tsx scripts/testOtHours.ts"
   },
   "private": true
 }

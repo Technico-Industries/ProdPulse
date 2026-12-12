@@ -52,6 +52,7 @@ import {
   deleteDoc,
   query,
   where,
+  writeBatch,
   Timestamp,
   onSnapshot,
   runTransaction,
@@ -138,6 +139,7 @@ import { deleteSlotWithBackup, restorableSlots, restoreDeletedSlot } from '../ut
 import { parseRejectionCount, rejectionFieldText, stepRejectionCount } from '../utils/rejectionCount';
 import { FinalizeGuard, createFinalizeGuard } from '../utils/finalizeGuard';
 import { Person, isHandover, recorderIdentity, sessionNowAbs, slotEntryStatuses, splitCreateOnlyFields, syncAttributionFields } from '../utils/supervisorHandover';
+import { isMultiPartWeldingLine, trackFields, trackOf, trackSessionDocId } from '../utils/weldingMultiPart';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -234,6 +236,9 @@ interface ActiveSessionDoc {
   // Values of deleted hourly cards, for Restore (utils/slotRecovery).
   // Optional — older session docs don't have it.
   deletedSlotBackups?: Record<string, DeletedSlotBackup | null>;
+  // Bawal 1 → Welding: which of the line's parts running side by side this
+  // session records (utils/weldingMultiPart). Missing = 1.
+  trackIndex?: number;
 }
 
 // Thrown inside a sync transaction when the session doc is gone (finalized
@@ -304,6 +309,9 @@ async function resolveProductionRecordRef(id: ProductionSlotIdentity) {
   const canonicalRef = doc(db, 'productionRecords', productionRecordId(id));
   const canonicalSnap = await getDoc(canonicalRef);
   if (canonicalSnap.exists()) return { ref: canonicalRef, exists: true };
+  // Welding multi-part tracks ≥ 2 never had legacy (random-ID) records.
+  const track = id.track ?? 1;
+  if (track > 1) return { ref: canonicalRef, exists: false };
 
   const legacySnap = await getDocs(
     query(
@@ -316,6 +324,9 @@ async function resolveProductionRecordRef(id: ProductionSlotIdentity) {
   );
   const legacy = legacySnap.docs
     .filter((d) => {
+      // Another part's record for the same hour (welding multi-part) is
+      // not a legacy copy of this slot.
+      if (trackOf(d.data() as any) !== track) return false;
       const seg = (d.data() as any).partSegment ?? null;
       return id.segment === 'full' ? seg == null : seg === id.segment;
     })
@@ -870,7 +881,30 @@ function RejectionCounter({
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export default function RecordProductionScreen() {
+// Bawal 1 → Welding multi-part (utils/weldingMultiPart): the parts of one
+// line running side by side, each its own session, shown as swipeable pages.
+type TrackGroupItem = { docId: string; trackIndex: number; partName: string | null };
+type TrackGroup = { lineId: string; lineName: string | null; lines: Line[]; tracks: TrackGroupItem[]; focusDocId?: string };
+
+type RecordProductionProps = {
+  // Set on a page of the multi-part pager: this instance shows only the
+  // session `docId` (no setup screen).
+  track?: {
+    docId: string;
+    lines: Line[];
+    // The page's session was finalized here or no longer exists.
+    onClosed: (docId: string) => void;
+    onLeave: () => void;
+  };
+  // Standalone instance: hands a multi-part line's sessions to the pager.
+  onOpenTracks?: (group: TrackGroup) => void;
+  // Route opens already handled — kept by the wrapper so a remount doesn't
+  // open the same line again.
+  routeHandledRef?: React.MutableRefObject<string | null>;
+};
+
+function RecordProductionCore(props: RecordProductionProps) {
+  const trackMode = props.track ?? null;
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
   const user = useAuthStore((s) => s.user);
@@ -942,6 +976,14 @@ export default function RecordProductionScreen() {
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [selectedPartIndex, setSelectedPartIndex] = useState(0);
   const selectedLine = allLines.find((l) => l.id === selectedLineId) ?? null;
+  // Bawal 1 → Welding only: the 2nd, 3rd … part started on the same line
+  // (setup), and which part row the Part picker is editing (0 = the first).
+  // The same part may be picked more than once (one part on two fixtures).
+  const [extraPartIndices, setExtraPartIndices] = useState<number[]>([]);
+  const [partPickerRow, setPartPickerRow] = useState(0);
+  const multiPartLine = isMultiPartWeldingLine(selectedLine);
+  // The track of the session on screen (1 unless a multi-part welding page).
+  const [sessionTrack, setSessionTrack] = useState(1);
 
   // The workshop schedule this line runs on — Bawal 1 → Welding has its own
   // shift timings, lunch and tea breaks; every other line keeps Assembly's
@@ -1016,6 +1058,7 @@ export default function RecordProductionScreen() {
     clearSaveTimers();
     setPhase('setup');
     setSessionLineId(null);
+    setSessionTrack(1);
     setProducedBySlot({});
     setRejectionsBySlot({});
     setStopsBySlot({});
@@ -1060,6 +1103,12 @@ export default function RecordProductionScreen() {
   // stay in the on-device draft, and the supervisor decides whether to leave.
   const leavingRef = useRef(false);
   const goBackToProduction = async () => {
+    // A multi-part pager page: leaving is the pager's job (its Back); here
+    // only push what is pending. The page stays as it is.
+    if (trackMode) {
+      if (phase === 'active' && !remoteEndedRef.current && hasPendingChanges()) flushSessionNow();
+      return;
+    }
     if (phase === 'active') {
       if (leavingRef.current) return;
       // Ended on another device: nothing can be saved to it any more (the
@@ -1094,6 +1143,8 @@ export default function RecordProductionScreen() {
   // "leave this screen" action, so behavior is consistent everywhere.
   useFocusEffect(
     useCallback(() => {
+      // Pager pages: the pager handles hardware back for all of them.
+      if (trackMode) return undefined;
       const onHardwareBack = () => {
         goBackToProduction();
         return true; // we handled it — don't let the default pop happen
@@ -1397,6 +1448,30 @@ export default function RecordProductionScreen() {
       .sort((a, b) => b.target - a.target);
   }, [selectedLine, visibleSlots, changeovers, activePartIndexBySlot, selectedPartIndex, shiftPlannedTotal]);
 
+  // Produced so far, by part name (same slot/segment split as
+  // partTargetSummary) and in total — the values entered on the hourly cards.
+  const producedByPart = useMemo(() => {
+    const byName: Record<string, number> = {};
+    let total = 0;
+    if (!selectedLine) return { byName, total };
+    const nameFor = (idx: number) => selectedLine.parts?.[idx]?.name ?? `Part ${idx + 1}`;
+    const add = (name: string, v: number | null | undefined) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return;
+      byName[name] = (byName[name] ?? 0) + v;
+      total += v;
+    };
+    for (const s of visibleSlots) {
+      const co = changeovers[s.index];
+      if (co) {
+        add(nameFor(co.oldPartIndex), producedSegment[`${s.index}:before`]);
+        add(nameFor(co.newPartIndex), producedSegment[`${s.index}:after`]);
+      } else {
+        add(nameFor(activePartIndexBySlot[s.index] ?? selectedPartIndex), producedBySlot[s.index]);
+      }
+    }
+    return { byName, total };
+  }, [selectedLine, visibleSlots, changeovers, activePartIndexBySlot, selectedPartIndex, producedBySlot, producedSegment]);
+
   const anyStopRunning = useMemo(
     () => Object.values(stopsBySlot).some((arr) => arr.some((s) => s.running)),
     [stopsBySlot]
@@ -1443,12 +1518,12 @@ export default function RecordProductionScreen() {
   const latestRef = useRef({
     phase, sessionLineId, selectedLineId, selectedLine, plant, workshop, division, selectedShift, otHours,
     selectedPartIndex, supervisorName, supervisorCode, operators, producedBySlot, rejectionsBySlot, producedSegment,
-    allChangeovers, deletedSlotIndices, productionDate, shiftPlannedTotal, uid: user?.uid ?? null, recorder,
+    allChangeovers, deletedSlotIndices, productionDate, shiftPlannedTotal, sessionTrack, uid: user?.uid ?? null, recorder,
   });
   latestRef.current = {
     phase, sessionLineId, selectedLineId, selectedLine, plant, workshop, division, selectedShift, otHours,
     selectedPartIndex, supervisorName, supervisorCode, operators, producedBySlot, rejectionsBySlot, producedSegment,
-    allChangeovers, deletedSlotIndices, productionDate, shiftPlannedTotal, uid: user?.uid ?? null, recorder,
+    allChangeovers, deletedSlotIndices, productionDate, shiftPlannedTotal, sessionTrack, uid: user?.uid ?? null, recorder,
   };
 
   const filteredLines = useMemo(() => {
@@ -1495,11 +1570,11 @@ export default function RecordProductionScreen() {
       case 'workshop': return workshop ?? 'ANY';
       case 'division': return division ?? 'ANY';
       case 'line': return selectedLineId ?? '';
-      case 'part': return String(selectedPartIndex);
+      case 'part': return String(partPickerRow > 0 ? extraPartIndices[partPickerRow - 1] ?? '' : selectedPartIndex);
       case 'shift': return selectedShift;
       default: return '';
     }
-  }, [activeDropdown, plant, workshop, division, selectedLineId, selectedPartIndex, selectedShift]);
+  }, [activeDropdown, plant, workshop, division, selectedLineId, selectedPartIndex, selectedShift, partPickerRow, extraPartIndices]);
 
   // ── Apply the tapped option to the right piece of state.
   // These are plain local updates; the structured write to Firestore happens
@@ -1523,9 +1598,15 @@ export default function RecordProductionScreen() {
       case 'line':
         setSelectedLineId(key);
         setSelectedPartIndex(0);
+        setExtraPartIndices([]);
         break;
       case 'part':
-        setSelectedPartIndex(Number(key));
+        if (partPickerRow > 0) {
+          const row = partPickerRow - 1;
+          setExtraPartIndices((prev) => prev.map((p, i) => (i === row ? Number(key) : p)));
+        } else {
+          setSelectedPartIndex(Number(key));
+        }
         break;
       case 'shift':
         setSelectedShift(key as 'A' | 'B');
@@ -1606,6 +1687,21 @@ export default function RecordProductionScreen() {
         }
         setProfileLoading(false);
 
+        // Multi-part pager page: the lines come from the pager, and the page
+        // opens its own session straight away (no setup screen).
+        if (trackMode) {
+          setAllLines(trackMode.lines);
+          setLoadingLines(false);
+          const snap = await getDoc(doc(db, 'activeSessions', trackMode.docId));
+          if (!mounted) return;
+          if (!snap.exists()) {
+            trackMode.onClosed(trackMode.docId);
+            return;
+          }
+          await openSession(snap.data() as ActiveSessionDoc, snap.id);
+          return;
+        }
+
         // 2. Load all production lines
         setLoadingLines(true);
         const lineSnap = await getDocs(collection(db, 'productionLines'));
@@ -1649,15 +1745,64 @@ export default function RecordProductionScreen() {
   // This enables one supervisor to maintain multiple active sessions across lines.
   // ─────────────────────────────────────────────────────────────────────────────
 
+  // Bawal 1 → Welding multi-part: every running session (track) of a line,
+  // track 1 first. A line runs one session per part it is producing.
+  async function loadLineTracks(lineId: string): Promise<{ docId: string; trackIndex: number; data: ActiveSessionDoc }[]> {
+    const snap = await getDocs(query(collection(db, 'activeSessions'), where('lineId', '==', lineId)));
+    return snap.docs
+      .map((d) => ({ docId: d.id, trackIndex: trackOf(d.data() as any), data: d.data() as ActiveSessionDoc }))
+      .sort((a, b) => a.trackIndex - b.trackIndex || a.docId.localeCompare(b.docId));
+  }
+
+  // Hands a line's tracks to the pager (one swipeable page per part).
+  function openTrackGroup(lineId: string, tracks: { docId: string; trackIndex: number; data: ActiveSessionDoc }[], focusDocId?: string) {
+    const line = allLines.find((l) => l.id === lineId) ?? null;
+    props.onOpenTracks?.({
+      focusDocId,
+      lineId,
+      lineName: line?.lineName ?? tracks[0]?.data.lineName ?? null,
+      lines: allLines,
+      tracks: tracks.map((t) => ({
+        docId: t.docId,
+        trackIndex: t.trackIndex,
+        partName: line?.parts?.[t.data.selectedPartIndex ?? 0]?.name ?? null,
+      })),
+    });
+  }
+
+  // Opens whatever a multi-part welding line is running: two or more parts →
+  // the pager; one → that session here. Resolves false when nothing runs.
+  async function openWeldingLineSessions(lineId: string): Promise<boolean> {
+    const tracks = await loadLineTracks(lineId);
+    if (tracks.length >= 2 && props.onOpenTracks) {
+      openTrackGroup(lineId, tracks);
+      return true;
+    }
+    if (tracks.length >= 1) {
+      await openSession(tracks[0].data, tracks[0].docId);
+      return true;
+    }
+    return false;
+  }
+
   useEffect(() => {
     let mounted = true;
-    if (!selectedLineId) return;
+    if (!selectedLineId || trackMode) return;
     (async () => {
       try {
         // Already showing this session (e.g. restoreSession just set this
         // same line) — don't load and restore it a second time.
         const cur = latestRef.current;
         if (cur.phase === 'active' && cur.sessionLineId === selectedLineId) return;
+        // Bawal 1 → Welding: the line may be running several parts.
+        if (isMultiPartWeldingLine(allLines.find((l) => l.id === selectedLineId))) {
+          if (cur.phase === 'active') return;
+          const tracks = await loadLineTracks(selectedLineId);
+          if (!mounted || !tracks.length) return;
+          if (tracks.length >= 2 && props.onOpenTracks) openTrackGroup(selectedLineId, tracks);
+          else await openSession(tracks[0].data, tracks[0].docId);
+          return;
+        }
         const snap = await getDoc(doc(db, 'activeSessions', selectedLineId));
         if (!mounted) return;
         if (snap.exists()) {
@@ -1675,8 +1820,14 @@ export default function RecordProductionScreen() {
   // activeSessions doc — the list is loaded once when the screen opens, so
   // its copy can be missing a stop/resume (or anything else) saved since,
   // and restoring it would overwrite that on the next save.
-  const continueSession = async (docId: string) => {
+  const continueSession = async (docId: string, weldingLineId?: string) => {
     try {
+      if (weldingLineId) {
+        if (await openWeldingLineSessions(weldingLineId)) return;
+        Alert.alert('Session ended', 'This session has already been finalized.');
+        loadActiveSessions();
+        return;
+      }
       const snap = await getDoc(doc(db, 'activeSessions', docId));
       if (!snap.exists()) {
         Alert.alert('Session ended', 'This session has already been finalized.');
@@ -1697,25 +1848,30 @@ export default function RecordProductionScreen() {
   // whose session has since been finalized is only pre-selected, so the
   // supervisor can start a new one through the normal setup.
   const routeOpen = (route.params ?? {}) as { lineId?: string; requestedAt?: number };
-  const handledRouteOpenRef = useRef<string | null>(null);
+  const ownRouteHandledRef = useRef<string | null>(null);
+  const handledRouteOpenRef = props.routeHandledRef ?? ownRouteHandledRef;
   useEffect(() => {
     const lineId = routeOpen.lineId;
-    if (!lineId || phase === 'loading' || loadingLines) return;
+    if (trackMode || !lineId || phase === 'loading' || loadingLines) return;
     const key = `${lineId}:${routeOpen.requestedAt ?? ''}`;
     if (handledRouteOpenRef.current === key) return;
     handledRouteOpenRef.current = key;
     if (phase === 'active') {
-      if (latestRef.current.sessionLineId !== lineId) {
+      if (latestRef.current.selectedLineId !== lineId) {
         notify('Another session is open', 'Go back from the session on screen first, then open the other line.');
       }
       return;
     }
     (async () => {
       try {
-        const snap = await getDoc(doc(db, 'activeSessions', lineId));
-        if (snap.exists()) {
-          await openSession(snap.data() as ActiveSessionDoc, snap.id);
-          return;
+        if (isMultiPartWeldingLine(allLines.find((l) => l.id === lineId))) {
+          if (await openWeldingLineSessions(lineId)) return;
+        } else {
+          const snap = await getDoc(doc(db, 'activeSessions', lineId));
+          if (snap.exists()) {
+            await openSession(snap.data() as ActiveSessionDoc, snap.id);
+            return;
+          }
         }
         if (allLines.some((l) => l.id === lineId)) setSelectedLineId(lineId);
         notify('No active session', 'This line has no running production session — it may have just been finalized. Choose the shift and operators to start a new one.');
@@ -1798,7 +1954,10 @@ export default function RecordProductionScreen() {
           RESTORE_RECORDS_TIMEOUT_MS,
           'loading saved slots'
         );
-        records = snap.docs.map((d) => {
+        // Only this session's part when the line runs several (welding
+        // multi-part) — another part's record for the same hour isn't ours.
+        const sessionTrackIndex = trackOf(sd as any);
+        records = snap.docs.filter((d) => trackOf(d.data() as any) === sessionTrackIndex).map((d) => {
           const r: any = d.data();
           const seg = r.partSegment === 'before' || r.partSegment === 'after' ? r.partSegment : null;
           return {
@@ -1841,7 +2000,7 @@ export default function RecordProductionScreen() {
       serverRevision,
       draft,
       records,
-      identity: { productionDate: pd ?? '', lineId: sd.lineId ?? docId, shift: sd.shift },
+      identity: { productionDate: pd ?? '', lineId: sd.lineId ?? docId, shift: sd.shift, track: trackOf(sd as any) },
       sessionStartedAtMs: startedAtMs,
       splitSlotsFor,
       deviceId: deviceIdRef.current,
@@ -1873,6 +2032,8 @@ export default function RecordProductionScreen() {
     setSelectedShift(sd.shift);
     setSelectedLineId(sd.lineId);
     setSelectedPartIndex(sd.selectedPartIndex);
+    setSessionTrack(trackOf(sd as any));
+    latestRef.current = { ...latestRef.current, sessionTrack: trackOf(sd as any) };
     // The STARTER's details, as stored — shown in the header and never
     // replaced by whoever continues the session (see sessionPayload).
     setSupervisorName(sd.supervisorName);
@@ -2137,6 +2298,7 @@ export default function RecordProductionScreen() {
       // of this payload — it's pinned when the session starts and an update
       // must never overwrite it (see the create branch below).
       plannedProductionTotal: L.shiftPlannedTotal,
+      ...trackFields(L.sessionTrack),
       totalDowntimeMinutes,
       totalRejections,
       stopsSummaryBySlot,
@@ -2609,7 +2771,175 @@ export default function RecordProductionScreen() {
     begin();
   };
 
+  // Bawal 1 → Welding with more than one part picked: one session per part
+  // (track), all created together, then shown as swipeable pages. Each is a
+  // normal session from here on — its own hourly cards, stops, changeovers,
+  // Save Slot and Finalize. Track 1 keeps the line's usual session id.
+  const beginMultiPartSessions = async (lineId: string, startAbs: number, startedMs: number, pd: string, partList: number[]) => {
+    setStartingProduction(true);
+    try {
+      const schedule = buildSlots(selectedShift, otHours, [], startAbs, scheduleProfile);
+      const batch = writeBatch(db);
+      const tracks: TrackGroupItem[] = partList.map((partIndex, i) => {
+        const track = i + 1;
+        const docId = trackSessionDocId(lineId, track);
+        batch.set(doc(db, 'activeSessions', docId), {
+          lineId,
+          lineName: selectedLine?.lineName ?? null,
+          plant: selectedLine?.plant ?? plant ?? null,
+          workshop: selectedLine?.workshop ?? workshop ?? null,
+          division: selectedLine?.division ?? division ?? null,
+          shift: selectedShift,
+          otHours,
+          selectedPartIndex: partIndex,
+          supervisorName,
+          supervisorCode,
+          supervisorUid: user?.uid ?? null,
+          operators,
+          producedBySlot: {},
+          rejectionsBySlot: {},
+          stopsBySlot: {},
+          changeovers: {},
+          producedSegment: {},
+          deletedSlotIndices: [],
+          lineStopped: false,
+          productionDate: pd,
+          plannedProductionTotal: plannedTotalFor(schedule, selectedLine, partIndex),
+          productionStartMinutesAbs: startAbs,
+          productionStartedAt: Timestamp.fromMillis(productionDayMinuteToMillis(pd, startAbs)),
+          lossReasonBySlot: {},
+          savedSlotIndices: [],
+          sessionInstanceId: newSessionInstanceId(),
+          revision: 1,
+          syncConflicts: {},
+          updatedBy: { uid: user?.uid ?? null, deviceId: deviceIdRef.current, name: supervisorName || null },
+          contributorUids: user?.uid ? [user.uid] : [],
+          clientUpdatedAtMs: Date.now(),
+          startedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          trackIndex: track,
+        });
+        return { docId, trackIndex: track, partName: selectedLine?.parts?.[partIndex]?.name ?? null };
+      });
+      await batch.commit();
+      sessionStartedAtMsRef.current = startedMs;
+      props.onOpenTracks?.({ lineId, lineName: selectedLine?.lineName ?? null, lines: allLines, tracks });
+    } catch (e) {
+      console.error('[beginMultiPartSessions]', e);
+      Alert.alert('Error', 'Could not start production. Check your connection.');
+    } finally {
+      setStartingProduction(false);
+    }
+  };
+
+  // Bawal 1 → Welding: start another part on a line that is already running
+  // (e.g. two parts from the shift start, a third from 11:00). The new part
+  // is its own session (next unused track) on the same shift and production
+  // date, with its hourly cards counted from its own start time. The parts
+  // already running are not touched.
+  const [addPartVisible, setAddPartVisible] = useState(false);
+  const [addPartIndex, setAddPartIndex] = useState<number | null>(null);
+  const [addPartTimeText, setAddPartTimeText] = useState('');
+  const [addingPart, setAddingPart] = useState(false);
+
+  const openAddPart = () => {
+    const d = new Date();
+    setAddPartIndex(null);
+    setAddPartTimeText(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
+    setAddPartVisible(true);
+  };
+
+  const checkAddPartTime = () => {
+    if (!productionDate) return { ok: false as const, error: 'Session has no production date.' };
+    return validateProductionStartTime(addPartTimeText, selectedShift, otHours, millisToProductionDayMinute(productionDate, Date.now()), scheduleProfile);
+  };
+
+  const confirmAddPart = async () => {
+    const lineId = sessionLineId ?? selectedLineId;
+    const pd = productionDate;
+    if (!lineId || !pd) return;
+    if (addPartIndex == null) { notify('Select a part', 'Choose the part that started on this line.'); return; }
+    const check = checkAddPartTime();
+    if (!check.ok) { notify('Invalid start time', check.error); return; }
+    setAddingPart(true);
+    try {
+      // Next unused track: above every running part AND every part already
+      // recorded on this line/date/shift (a finalized part's records keep
+      // its track id, so it must not be reused).
+      const [running, recSnap] = await Promise.all([
+        loadLineTracks(lineId),
+        getDocs(query(collection(db, 'productionRecords'), where('lineId', '==', lineId), where('productionDate', '==', pd))),
+      ]);
+      let maxTrack = 1;
+      running.forEach((t) => { maxTrack = Math.max(maxTrack, t.trackIndex); });
+      recSnap.docs.forEach((d) => {
+        const r = d.data() as any;
+        if (r.shift === selectedShift) maxTrack = Math.max(maxTrack, trackOf(r));
+      });
+      const track = maxTrack + 1;
+      const docId = trackSessionDocId(lineId, track);
+      const ref = doc(db, 'activeSessions', docId);
+      const schedule = buildSlots(selectedShift, otHours, [], check.startAbs, scheduleProfile);
+      await runTransaction(db, async (tx) => {
+        if ((await tx.get(ref)).exists()) throw new Error('track-taken');
+        tx.set(ref, {
+          lineId,
+          lineName: selectedLine?.lineName ?? null,
+          plant: selectedLine?.plant ?? plant ?? null,
+          workshop: selectedLine?.workshop ?? workshop ?? null,
+          division: selectedLine?.division ?? division ?? null,
+          shift: selectedShift,
+          otHours,
+          selectedPartIndex: addPartIndex,
+          supervisorName,
+          supervisorCode,
+          supervisorUid: user?.uid ?? null,
+          operators,
+          producedBySlot: {},
+          rejectionsBySlot: {},
+          stopsBySlot: {},
+          changeovers: {},
+          producedSegment: {},
+          deletedSlotIndices: [],
+          lineStopped: false,
+          productionDate: pd,
+          plannedProductionTotal: plannedTotalFor(schedule, selectedLine, addPartIndex),
+          productionStartMinutesAbs: check.startAbs,
+          productionStartedAt: Timestamp.fromMillis(productionDayMinuteToMillis(pd, check.startAbs)),
+          lossReasonBySlot: {},
+          savedSlotIndices: [],
+          sessionInstanceId: newSessionInstanceId(),
+          revision: 1,
+          syncConflicts: {},
+          updatedBy: { uid: user?.uid ?? null, deviceId: deviceIdRef.current, name: supervisorName || null },
+          contributorUids: user?.uid ? [user.uid] : [],
+          clientUpdatedAtMs: Date.now(),
+          startedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          trackIndex: track,
+        });
+      });
+      setAddPartVisible(false);
+      // Save this page's entries before the pager (re)opens with the new part.
+      if (hasPendingChanges()) await flushSessionNow();
+      const all = await loadLineTracks(lineId);
+      if (props.onOpenTracks) openTrackGroup(lineId, all, docId);
+    } catch (e: any) {
+      console.error('[confirmAddPart]', e);
+      notify('Could not add part', e?.message === 'track-taken'
+        ? 'Another part was just added to this line. Try again.'
+        : 'The part could not be started. Check your connection and try again.');
+    } finally {
+      setAddingPart(false);
+    }
+  };
+
   const beginSession = async (lineId: string, startAbs: number, startedMs: number, pd: string) => {
+    const partList = multiPartLine ? [selectedPartIndex, ...extraPartIndices] : [selectedPartIndex];
+    if (partList.length > 1 && props.onOpenTracks) {
+      await beginMultiPartSessions(lineId, startAbs, startedMs, pd, partList);
+      return;
+    }
     setStartingProduction(true);
     // Planned total from the schedule for THIS start time (no changeovers or
     // deleted slots exist yet), rather than the last render's value.
@@ -2762,7 +3092,7 @@ export default function RecordProductionScreen() {
       // Counter cleared (session finalized / reset) — nothing to sync.
       if (!(key in rejectionsBySlotRef.current)) continue;
       const segment: SlotSegment = seg === 'before' || seg === 'after' ? seg : 'full';
-      const id: ProductionSlotIdentity = { productionDate: prodDate, lineId, shift: selectedShift, slotIndex, segment };
+      const id: ProductionSlotIdentity = { productionDate: prodDate, lineId, shift: selectedShift, slotIndex, segment, track: sessionTrack };
       const recordKey = productionRecordId(id);
       const cachedDocId = resolvedRecordIdsRef.current.get(recordKey);
       let ref = cachedDocId ? doc(db, 'productionRecords', cachedDocId) : null;
@@ -2827,7 +3157,8 @@ export default function RecordProductionScreen() {
       })))
       .sort((a, b) => a.startAbs - b.startAbs);
     const totalDowntimeMinutes = Math.round(downtimeIntervals.reduce((sum, d) => sum + (d.durationMinutes ?? 0), 0) * 100) / 100;
-    const summaryId = `${lineId}_${prodDate}_${selectedShift}`;
+    // A welding multi-part track ≥ 2 has its own summary next to track 1's.
+    const summaryId = `${lineId}_${prodDate}_${selectedShift}${sessionTrack > 1 ? `_t${sessionTrack}` : ''}`;
     // Part-level planned totals for this same production date + shift,
     // grouped by part name (see partTargetSummary above) — computed once
     // here and stored alongside the existing planned/actual totals rather
@@ -2848,6 +3179,8 @@ export default function RecordProductionScreen() {
           division: selectedLine.division ?? division ?? null,
           shift: selectedShift,
           productionDate: prodDate,
+          ...trackFields(sessionTrack),
+          otHours,
           plannedProductionTotal: planned,
           actualProductionTotal: actual,
           partPlannedTotals,
@@ -2888,7 +3221,7 @@ export default function RecordProductionScreen() {
     function frozenExpected(partIdx: number, minutes: number): number {
       return expectedPartsFor(selectedLine?.parts?.[partIdx]?.cycleTimeSeconds ?? 0, minutes);
     }
-    const slotKey = (slotIndex: number) => ({ productionDate: prodDate, lineId, shift: selectedShift, slotIndex });
+    const slotKey = (slotIndex: number) => ({ productionDate: prodDate, lineId, shift: selectedShift, slotIndex, track: sessionTrack });
     const slotId = (slotIndex: number, segment: SlotSegment): ProductionSlotIdentity => ({ ...slotKey(slotIndex), segment });
     const base = {
       shift: selectedShift,
@@ -2897,6 +3230,8 @@ export default function RecordProductionScreen() {
       division: selectedLine.division ?? division ?? null,
       lineId,
       lineName: selectedLine.lineName ?? null,
+      ...trackFields(sessionTrack),
+      otHours, // the session's OT hours (utils/otHours)
       operators: operators.map((o) => ({ name: o.name, code: o.code })),
       // The supervisor actually saving the slot (recorderIdentity); the
       // session's starter rides along as sessionSupervisor, and createdBy is
@@ -3158,7 +3493,12 @@ export default function RecordProductionScreen() {
       // current entries to the still-existing session, keeps the draft).
       if (finalized) {
         resetSessionState();
-        notify('Production done', 'All slots were saved and the session for this line was closed. Its records stay available in the reports.');
+        if (trackMode) {
+          notify('Production done', 'All slots of this part were saved and its session was closed. The line\'s other parts keep running. Its records stay available in the reports.');
+          trackMode.onClosed(trackMode.docId);
+        } else {
+          notify('Production done', 'All slots were saved and the session for this line was closed. Its records stay available in the reports.');
+        }
       } else await goBackToProduction();
       console.log('[handleFinalizeSession] END — confirm callback completed');
     };
@@ -3634,6 +3974,8 @@ export default function RecordProductionScreen() {
   const buildBaseDoc = (prodDate: string) => ({
     shift: selectedShift, plant: selectedLine?.plant ?? plant ?? null, workshop: selectedLine?.workshop ?? workshop ?? null,
     division: selectedLine?.division ?? division ?? null, lineId: selectedLineId, lineName: selectedLine?.lineName ?? null,
+    ...trackFields(sessionTrack),
+    otHours, // the session's OT hours (utils/otHours)
     operators: operators.map((o) => ({ name: o.name, code: o.code })),
     // The supervisor actually saving the slot (recorderIdentity); the
     // session's starter rides along as sessionSupervisor, and createdBy is
@@ -3879,7 +4221,7 @@ export default function RecordProductionScreen() {
       // finalized after the cutover share one date and one set of IDs.
       const prodDate = await resolveActiveSessionProductionDate(sessionLineId ?? selectedLineId);
       const baseDoc = buildBaseDoc(prodDate);
-      const slotKey = { productionDate: prodDate, lineId: selectedLineId, shift: selectedShift, slotIndex: slot.index };
+      const slotKey = { productionDate: prodDate, lineId: selectedLineId, shift: selectedShift, slotIndex: slot.index, track: sessionTrack };
       const slotId = (segment: SlotSegment): ProductionSlotIdentity => ({ ...slotKey, segment });
       let savedMessage = '';
       if (!co) {
@@ -4025,6 +4367,21 @@ export default function RecordProductionScreen() {
     );
   }
 
+  // ── Pager page whose session could not be opened ──
+  if (trackMode && phase === 'setup') {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <View style={styles.centered}>
+          <Text style={styles.muted}>This part's session could not be opened. Check your connection, then go back and open the line again.</Text>
+          <Pressable onPress={trackMode.onLeave} style={[styles.addChangeBtn, { marginTop: 12 }]} hitSlop={8}>
+            <Ionicons name="arrow-back" size={18} color="#F2A93B" />
+            <Text style={styles.addChangeText}>Back</Text>
+          </Pressable>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
   // ── Phase: setup ──
   if (phase === 'setup') {
     return (
@@ -4112,11 +4469,62 @@ export default function RecordProductionScreen() {
             />
           ) : selectedLine?.parts?.length ? (
             <PickerBox
-              label="Part / Model"
+              label={multiPartLine && extraPartIndices.length ? 'Part / Model 1' : 'Part / Model'}
               value={selectedLine.parts[selectedPartIndex] ? `${selectedLine.parts[selectedPartIndex].name} · ${selectedLine.parts[selectedPartIndex].cycleTimeSeconds}s` : null}
               placeholder="Select a part"
-              onPress={() => setActiveDropdown('part')}
+              onPress={() => { setPartPickerRow(0); setActiveDropdown('part'); }}
             />
+          ) : null}
+
+          {/* MORE PARTS — Bawal 1 Welding: one line can run several parts at
+              once (the same part may run on more than one fixture, so every
+              part is offered again). Each part gets its own hourly cards. */}
+          {multiPartLine && !isPressLine && selectedLine?.parts?.length ? (
+            <View style={{ marginBottom: 8 }}>
+              {extraPartIndices.map((pIdx, i) => {
+                const p = selectedLine.parts?.[pIdx];
+                return (
+                  <View key={`extra-part-${i}`} style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
+                    <View style={{ flex: 1 }}>
+                      <PickerBox
+                        label={`Part / Model ${i + 2}`}
+                        value={p ? `${p.name} · ${p.cycleTimeSeconds}s` : null}
+                        placeholder="Select a part"
+                        onPress={() => { setPartPickerRow(i + 1); setActiveDropdown('part'); }}
+                      />
+                    </View>
+                    <Pressable
+                      onPress={() => setExtraPartIndices((prev) => prev.filter((_, k) => k !== i))}
+                      hitSlop={10}
+                      style={{ paddingBottom: 22 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove part ${i + 2}`}
+                    >
+                      <Ionicons name="trash-outline" size={20} color="#8A96A3" />
+                    </Pressable>
+                  </View>
+                );
+              })}
+              <Pressable
+                onPress={() => {
+                  // Opens the picker for the new row straight away.
+                  setExtraPartIndices((prev) => [...prev, 0]);
+                  setPartPickerRow(extraPartIndices.length + 1);
+                  setActiveDropdown('part');
+                }}
+                style={[styles.addChangeBtn, { alignSelf: 'flex-start' }]}
+                hitSlop={8}
+                accessibilityRole="button"
+              >
+                <Ionicons name="add-circle" size={18} color="#F2A93B" />
+                <Text style={styles.addChangeText}>Add part</Text>
+              </Pressable>
+              {extraPartIndices.length > 0 && (
+                <Text style={[styles.muted, { marginTop: 6 }]}>
+                  {extraPartIndices.length + 1} parts on this line — each gets its own hourly cards. Swipe left / right to switch parts after starting.
+                </Text>
+              )}
+            </View>
           ) : null}
 
           {/* SHIFT */}
@@ -4202,20 +4610,27 @@ export default function RecordProductionScreen() {
           ) : activeSessionsList.length > 0 ? (
             <View style={{ marginTop: 22 }}>
               <Text style={styles.sectionLabel}>CONTINUE ACTIVE SESSION</Text>
-              {activeSessionsList.map(({ docId, data: sd }) => {
+              {activeSessionsList.map(({ docId, data: sd }, i) => {
+                // Bawal 1 Welding running several parts: one card for the
+                // line (it opens every part), not one per part.
+                const welding = isMultiPartWeldingLine(sd) && !!sd.lineId;
+                const lineTracks = welding ? activeSessionsList.filter((s) => s.data.lineId === sd.lineId) : [];
+                if (welding && activeSessionsList.findIndex((s) => s.data.lineId === sd.lineId) !== i) return null;
+                const anyStopped = welding ? lineTracks.some((s) => s.data.lineStopped) : sd.lineStopped;
                 // The entered production start when the session has one,
                 // otherwise when the session document was created.
                 const startedMs = timestampToMillis(sd.productionStartedAt) ?? timestampToMillis(sd.startedAt);
                 return (
                   <Pressable
                     key={docId}
-                    onPress={() => continueSession(docId)}
+                    onPress={() => continueSession(docId, welding ? sd.lineId : undefined)}
                     style={styles.continueCard}
                   >
                     <View style={{ flex: 1 }}>
                       <Text style={styles.continueCardTitle}>
                         {sd.lineName ?? docId} · Shift {sd.shift}
-                        {sd.lineStopped ? ' · STOPPED' : ''}
+                        {lineTracks.length > 1 ? ` · ${lineTracks.length} parts` : ''}
+                        {anyStopped ? ' · STOPPED' : ''}
                       </Text>
                       <Text style={styles.continueCardMeta}>
                         Started {formatSessionStartedAt(startedMs)}
@@ -4292,6 +4707,7 @@ export default function RecordProductionScreen() {
             </Text>
             <Text style={[styles.subtitle, styles.headerLine, { color: '#4C9A6A', fontWeight: '700' }]}>
               Shift Planned Total: {shiftPlannedTotal} parts{otHours > 0 ? ` (incl. ${otHours}h OT)` : ''}
+              {` · Produced: ${producedByPart.total} parts`}
             </Text>
             <Text style={[styles.subtitle, styles.headerLine, { fontWeight: '700' }]}>
               Slots: {slotEntry.completed.length} saved
@@ -4346,11 +4762,16 @@ export default function RecordProductionScreen() {
 
             {partTargetSummary.length > 0 && (
               <View style={styles.partTargetBox}>
-                <Text style={styles.partTargetHeading}>Part Targets</Text>
+                <View style={styles.partTargetRow}>
+                  <Text style={[styles.partTargetHeading, { flex: 1 }]}>Part Targets</Text>
+                  <Text style={styles.partTargetHeading}>Produced / Target</Text>
+                </View>
                 {partTargetSummary.map((p) => (
                   <View key={p.name} style={styles.partTargetRow}>
                     <Text style={styles.partTargetName} numberOfLines={2}>{p.name}</Text>
-                    <Text style={styles.partTargetValue}>{p.target}</Text>
+                    <Text style={styles.partTargetValue}>
+                      <Text style={{ color: '#4C9A6A' }}>{producedByPart.byName[p.name] ?? 0}</Text> / {p.target}
+                    </Text>
                   </View>
                 ))}
               </View>
@@ -4422,6 +4843,17 @@ export default function RecordProductionScreen() {
             </View>
           </View>
         </View>
+
+        {/* Bawal 1 Welding: start another part on this running line */}
+        {multiPartLine && !isPressLine && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+            <Text style={[styles.muted, { flex: 1, marginRight: 8 }]}>Another part started on this line? Add it — it gets its own hourly cards from its start time.</Text>
+            <Pressable onPress={openAddPart} style={styles.addChangeBtn} hitSlop={8} accessibilityRole="button">
+              <Ionicons name="add-circle" size={16} color="#F2A93B" />
+              <Text style={styles.addChangeText}>Add part</Text>
+            </Pressable>
+          </View>
+        )}
 
         {/* Changeover manager — part changeovers don't apply to Press lines */}
         {!isPressLine && (
@@ -4906,6 +5338,50 @@ export default function RecordProductionScreen() {
         </View>
       </Modal>
 
+      {/* ── Add part modal (Bawal 1 Welding, line already running) */}
+      <Modal visible={addPartVisible} animationType="slide" transparent onRequestClose={() => setAddPartVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Add Part</Text>
+            <Text style={styles.modalLabel}>Part started on {selectedLine?.lineName ?? 'this line'} (shift {selectedShift})</Text>
+            <ScrollView contentContainerStyle={styles.modalScroll}>
+              {selectedLine?.parts?.map((p, i) => (
+                <Pressable key={i} onPress={() => setAddPartIndex(i)} style={[styles.modalPartRow, addPartIndex === i && styles.modalPartRowSelected]}>
+                  <Text style={[styles.modalPartText, addPartIndex === i && styles.modalPartTextSelected]}>{p.name} · {p.cycleTimeSeconds}s</Text>
+                </Pressable>
+              )) ?? <Text style={styles.muted}>No parts</Text>}
+            </ScrollView>
+            <View style={{ marginTop: 10 }}>
+              <Text style={styles.modalLabel}>Start time of this part (24-hour)</Text>
+              <TextInput
+                value={addPartTimeText}
+                onChangeText={(t) => setAddPartTimeText(formatTimeInput(t))}
+                placeholder="HH:MM"
+                placeholderTextColor="#5C6670"
+                keyboardType="number-pad"
+                maxLength={5}
+                style={styles.input}
+              />
+            </View>
+            {(() => {
+              if (addPartTimeText.replace(/\D/g, '').length < 4) {
+                return <Text style={[styles.muted, { marginTop: 8 }]}>Type 4 digits, e.g. 1100 → 11:00.</Text>;
+              }
+              const c = checkAddPartTime();
+              return c.ok
+                ? <Text style={[styles.muted, { marginTop: 8 }]}>Hourly cards for this part start from {formatAbsMinutesToAmPm(c.startAbs)}. Parts already running are not changed.</Text>
+                : <Text style={[styles.muted, { marginTop: 8, color: '#F0A8A8' }]}>{c.error}</Text>;
+            })()}
+            <View style={styles.modalFooter}>
+              <Pressable onPress={() => setAddPartVisible(false)} style={styles.modalBtn}><Text style={styles.modalBtnText}>Cancel</Text></Pressable>
+              <Pressable onPress={confirmAddPart} disabled={addingPart} style={[styles.modalBtn, styles.modalConfirmBtn, addingPart && { opacity: 0.6 }]}>
+                <Text style={[styles.modalBtnText, styles.modalConfirmBtnText]}>{addingPart ? 'Starting…' : 'Start Part'}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {/* ── Stop modal */}
       <Modal visible={stopModalVisible} animationType="slide" transparent>
         <View style={styles.modalOverlay}>
@@ -4973,9 +5449,171 @@ export default function RecordProductionScreen() {
   );
 }
 
+// ─── Bawal 1 → Welding: several parts on one line ─────────────────────────────
+// One page per running part (utils/weldingMultiPart), swiped left / right.
+// Each page is a full RecordProductionCore bound to that part's session, so
+// hourly cards, stops, changeovers, Save Slot and Finalize work exactly as
+// for a single-part line.
+
+function MultiPartPager({
+  group,
+  onExit,
+  onTrackClosed,
+  onTracksChanged,
+}: {
+  group: TrackGroup;
+  onExit: () => void;
+  onTrackClosed: (docId: string) => void;
+  onTracksChanged: (group: TrackGroup) => void;
+}) {
+  const [size, setSize] = useState(() => ({ width: Dimensions.get('window').width, height: 0 }));
+  const [page, setPage] = useState(0);
+  const pagerRef = useRef<ScrollView>(null);
+  const pageCount = group.tracks.length;
+
+  // A page was closed (finalized): stay on a page that still exists.
+  useEffect(() => {
+    if (page > pageCount - 1) setPage(Math.max(0, pageCount - 1));
+  }, [page, pageCount]);
+
+  // Keep the visible page in place when the width changes (rotation, web resize).
+  useEffect(() => {
+    pagerRef.current?.scrollTo({ x: page * size.width, animated: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [size.width]);
+
+  // Hardware back leaves the pager (each page saves its pending entries as it unmounts).
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        onExit();
+        return true;
+      });
+      return () => sub.remove();
+    }, [onExit])
+  );
+
+  const goTo = (i: number) => {
+    setPage(i);
+    pagerRef.current?.scrollTo({ x: i * size.width, animated: true });
+  };
+
+  // A part was added while running: show its page.
+  useEffect(() => {
+    if (!group.focusDocId) return;
+    const i = group.tracks.findIndex((t) => t.docId === group.focusDocId);
+    if (i < 0) return;
+    const timer = setTimeout(() => goTo(i), 50); // after the new page has laid out
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [group.focusDocId, group.tracks.length]);
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <View style={styles.trackBar}>
+        <Pressable onPress={onExit} style={styles.trackBack} hitSlop={12} accessibilityRole="button" accessibilityLabel="Back">
+          <Ionicons name="arrow-back" size={20} color="#8A96A3" />
+        </Pressable>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingRight: 12 }}>
+          {group.tracks.map((t, i) => {
+            const active = i === page;
+            return (
+              <Pressable
+                key={t.docId}
+                onPress={() => goTo(i)}
+                style={[styles.trackTab, active && styles.trackTabActive]}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+              >
+                <Text style={[styles.trackTabText, active && styles.trackTabTextActive]} numberOfLines={1}>
+                  Part {i + 1}{t.partName ? ` · ${t.partName}` : ''}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
+      <Text style={styles.trackHint}>
+        {group.lineName ?? 'Line'} · {pageCount} parts running · swipe left / right to switch part ({page + 1}/{pageCount})
+      </Text>
+      <View
+        style={{ flex: 1 }}
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          if (width !== size.width || height !== size.height) setSize({ width, height });
+        }}
+      >
+        {size.height > 0 && (
+          <ScrollView
+            ref={pagerRef}
+            horizontal
+            pagingEnabled
+            showsHorizontalScrollIndicator={false}
+            scrollEventThrottle={32}
+            keyboardShouldPersistTaps="handled"
+            onScroll={(e) => {
+              const i = Math.round(e.nativeEvent.contentOffset.x / Math.max(1, size.width));
+              if (i !== page && i >= 0 && i < pageCount) setPage(i);
+            }}
+          >
+            {group.tracks.map((t) => (
+              <View key={t.docId} style={{ width: size.width, height: size.height }}>
+                <RecordProductionCore
+                  track={{ docId: t.docId, lines: group.lines, onClosed: onTrackClosed, onLeave: onExit }}
+                  onOpenTracks={onTracksChanged}
+                />
+              </View>
+            ))}
+          </ScrollView>
+        )}
+      </View>
+    </SafeAreaView>
+  );
+}
+
+// The screen: the normal Record Production flow, or — for a Bawal 1 Welding
+// line running more than one part — the pager with one page per part.
+export default function RecordProductionScreen() {
+  const route = useRoute<any>();
+  const routeHandledRef = useRef<string | null>(null);
+  const [group, setGroup] = useState<TrackGroup | null>(null);
+
+  // Opened from Running Lines for another line while the pager is showing:
+  // close the pager so the normal screen opens that line.
+  const params = (route.params ?? {}) as { lineId?: string; requestedAt?: number };
+  useEffect(() => {
+    if (!group || !params.lineId) return;
+    const key = `${params.lineId}:${params.requestedAt ?? ''}`;
+    if (routeHandledRef.current === key) return;
+    if (params.lineId !== group.lineId) setGroup(null);
+    else routeHandledRef.current = key;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.lineId, params.requestedAt]);
+
+  const exit = useCallback(() => setGroup(null), []);
+  const trackClosed = useCallback((docId: string) => {
+    setGroup((g) => {
+      if (!g) return g;
+      const tracks = g.tracks.filter((t) => t.docId !== docId);
+      return tracks.length ? { ...g, tracks } : null;
+    });
+  }, []);
+
+  if (group) return <MultiPartPager key={group.lineId} group={group} onExit={exit} onTrackClosed={trackClosed} onTracksChanged={setGroup} />;
+  return <RecordProductionCore onOpenTracks={setGroup} routeHandledRef={routeHandledRef} />;
+}
+
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
+  // Bawal 1 Welding multi-part pager (MultiPartPager)
+  trackBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingTop: 10 },
+  trackBack: { padding: 4 },
+  trackTab: { borderWidth: 1, borderColor: '#2C343C', backgroundColor: '#1D2329', borderRadius: 16, paddingHorizontal: 12, paddingVertical: 7, maxWidth: 220 },
+  trackTabActive: { borderColor: '#F2A93B', backgroundColor: '#F2A93B22' },
+  trackTabText: { color: '#8A96A3', fontSize: 13, fontWeight: '700' },
+  trackTabTextActive: { color: '#F2A93B' },
+  trackHint: { color: '#8A96A3', fontSize: 11.5, paddingHorizontal: 16, paddingTop: 6, paddingBottom: 2 },
   safeArea: { flex: 1, backgroundColor: '#14181C' },
   scroll: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 40 },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },

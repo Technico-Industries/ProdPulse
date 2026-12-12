@@ -178,6 +178,7 @@ export default function RunningLinesScreen() {
               partName: r.partName ?? null,
               slotIndex: typeof r.slotIndex === 'number' ? r.slotIndex : null,
               partSegment: r.partSegment ?? null,
+              trackIndex: typeof r.trackIndex === 'number' ? r.trackIndex : null,
               createdAtMs: timestampToMillis(r.createdAt),
               updatedAtMs: timestampToMillis(r.updatedAt),
             };
@@ -302,7 +303,7 @@ export default function RunningLinesScreen() {
                 const varianceColor = c.planToDate === 0 && c.actual === 0 ? undefined : c.variance >= 0 ? '#4C9A6A' : '#D64545';
                 return (
                   <Pressable
-                    key={c.lineId}
+                    key={`${c.lineId}|${c.session.trackIndex}`}
                     onPress={() => open(c)}
                     style={({ pressed }) => [styles.card, { width: cardWidth as any, borderColor: `${color}55` }, pressed && styles.pressed]}
                     accessibilityRole="button"

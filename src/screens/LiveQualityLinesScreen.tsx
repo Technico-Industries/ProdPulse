@@ -58,6 +58,7 @@ import {
   buildQualityCards,
   summarizeQuality,
 } from '../utils/liveQuality';
+import { trackOf } from '../utils/weldingMultiPart';
 
 function toMillis(ts: any): number | null {
   return ts?.toMillis ? ts.toMillis() : null;
@@ -305,6 +306,9 @@ export default function LiveQualityLinesScreen({ role }: { role: 'admin' | 'qual
               stopsBySlot: data.stopsBySlot ?? null,
               startedAtMs: toMillis(data.startedAt),
               updatedAtMs: toMillis(data.updatedAt),
+              // Bawal 1 Welding multi-part: each part's session counts only
+              // its own records (utils/weldingMultiPart).
+              trackIndex: trackOf(data),
             };
           })
         );
@@ -354,6 +358,7 @@ export default function LiveQualityLinesScreen({ role }: { role: 'admin' | 'qual
         rejections: typeof data.rejections === 'number' && Number.isFinite(data.rejections) ? data.rejections : null,
         slotIndex: typeof data.slotIndex === 'number' ? data.slotIndex : null,
         partSegment: data.partSegment ?? null,
+        trackIndex: typeof data.trackIndex === 'number' ? data.trackIndex : null,
         createdAtMs: toMillis(data.createdAt),
         updatedAtMs: toMillis(data.updatedAt),
       }),
@@ -532,7 +537,7 @@ export default function LiveQualityLinesScreen({ role }: { role: 'admin' | 'qual
             ) : (
               <View style={styles.grid}>
                 {visibleCards.map((card) => (
-                  <QualityTile key={card.lineId} card={card} width={tileWidth} />
+                  <QualityTile key={`${card.lineId}|${card.session.trackIndex ?? 1}`} card={card} width={tileWidth} />
                 ))}
               </View>
             )}

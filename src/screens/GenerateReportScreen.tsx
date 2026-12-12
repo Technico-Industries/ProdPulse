@@ -59,7 +59,13 @@ import { BarChart, LineChart, PieChart } from 'react-native-gifted-charts';
 // npm install xlsx-js-style && npx expo install expo-file-system expo-sharing
 // (xlsx-js-style, not xlsx — the plain SheetJS Community build strips cell
 // styles on write, so it can't produce the styled report in reportExcelExport.ts)
-import { exportReportToExcel, ExcelDetailRow, ExcelLineSummaryRow, ExcelHourlySourceRow } from '../utils/reportExcelExport';
+import { exportReportToExcel, ExcelDetailRow, ExcelLineSummaryRow, ExcelHourlySourceRow, ExcelPartWiseSourceRow } from '../utils/reportExcelExport';
+import { isMultiPartWeldingLine } from '../utils/weldingMultiPart';
+import { otHoursTotal, workedOtHours } from '../utils/otHours';
+
+// A record's OT hours: stored on newer records, else from its slot window.
+const recordOtHours = (r: { otHours?: number | null } & Parameters<typeof workedOtHours>[0]) =>
+  Math.max(0, typeof r.otHours === 'number' && Number.isFinite(r.otHours) ? r.otHours : 0, workedOtHours(r));
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -116,6 +122,8 @@ interface ProductionRecord {
   // since the BY LINE rollup de-dupes by name.
   operators: { name: string; code: string }[] | null;
   createdAtMs: number | null;
+  // The session's OT hours, stored on newer records (utils/otHours).
+  otHours: number | null;
 }
 
 type LineDayBreakdown = {
@@ -137,6 +145,8 @@ type LineDayBreakdown = {
   lossTimeMinutes: number;
   rejections: number;
   downtimeMinutes: number;
+  // OT hours of this line on this date + shift (utils/otHours).
+  otHours: number;
   // Unique operator names across every record in this line + productionDate
   // + shift group (see ProductionRecord.operators). operatorCount is just
   // operatorNames.length, kept as its own field since it's shown on its own
@@ -555,6 +565,7 @@ export default function GenerateReportScreen() {
             ? data.operators.map((o: any) => ({ name: o?.name ?? '', code: o?.code ?? '' })).filter((o: any) => o.name)
             : null,
           createdAtMs: data.createdAt?.toMillis ? data.createdAt.toMillis() : null,
+          otHours: typeof data.otHours === 'number' ? data.otHours : null,
         };
       });
 
@@ -710,6 +721,7 @@ export default function GenerateReportScreen() {
             ? data.operators.map((o: any) => ({ name: o?.name ?? '', code: o?.code ?? '' })).filter((o: any) => o.name)
             : null,
           createdAtMs: data.createdAt?.toMillis ? data.createdAt.toMillis() : null,
+          otHours: typeof data.otHours === 'number' ? data.otHours : null,
         };
       });
 
@@ -808,6 +820,8 @@ export default function GenerateReportScreen() {
       downtimeMinutes: Math.round(downtimeMinutes),
       efficiency,
       count: records.length,
+      // OT hours: per line + date + shift, summed (utils/otHours).
+      otHours: otHoursTotal(records).hours,
     };
   }, [records, downtimeIntervals]);
 
@@ -833,6 +847,7 @@ export default function GenerateReportScreen() {
         existing.lossParts += loss;
         existing.lossTimeMinutes += r.lossTimeMinutes ?? 0;
         existing.rejections += r.rejections ?? 0;
+        existing.otHours = Math.max(existing.otHours, recordOtHours(r));
         (r.operators ?? []).forEach((o) => { if (o.name) existing.operatorSet.add(o.name); });
       } else {
         const operatorSet = new Set<string>();
@@ -850,6 +865,7 @@ export default function GenerateReportScreen() {
           lossTimeMinutes: r.lossTimeMinutes ?? 0,
           rejections: r.rejections ?? 0,
           downtimeMinutes: 0, // filled from downtimeIntervals below
+          otHours: recordOtHours(r),
           operatorNames: [],
           operatorCount: 0,
           operatorSet,
@@ -890,6 +906,7 @@ export default function GenerateReportScreen() {
         lossTimeMinutes: 0,
         rejections: 0,
         downtimeMinutes: minutes,
+        otHours: 0,
         operatorNames: [],
         operatorCount: 0,
         operatorSet: new Set<string>(),
@@ -1199,6 +1216,7 @@ export default function GenerateReportScreen() {
       `Efficiency: ${summary.efficiency}% | Loss Parts: ${summary.lossParts} | Time Loss: ${summary.lossTimeMinutes} min`,
       `Rejections: ${summary.rejections}`,
       `Downtime: ${formatDowntimeMinutes(summary.downtimeMinutes)}`,
+      `OT Hours: ${summary.otHours} h`,
       `Slots recorded: ${summary.count}`,
       '',
       ...byLine.map((b) => {
@@ -1261,6 +1279,7 @@ export default function GenerateReportScreen() {
         lossTimeMinutes: b.lossTimeMinutes,
         rejections: b.rejections,
         downtimeMinutes: b.downtimeMinutes,
+        otHours: b.otHours,
         operatorCount: b.operatorCount,
         operatorNames: b.operatorNames,
       }));
@@ -1295,12 +1314,35 @@ export default function GenerateReportScreen() {
         };
       });
 
+      // PART WISE - WELDING sheet: Bawal 1 Welding records only (same
+      // lossParts fallback as the hourly rows above).
+      const partWiseRows: ExcelPartWiseSourceRow[] = records
+        .filter((r) => isMultiPartWeldingLine({ plant: r.plant, workshop: r.workshop }))
+        .map((r) => {
+          const planned = r.expectedParts ?? 0;
+          const produced = r.producedThisSlot ?? 0;
+          return {
+            partName: r.partName,
+            lineName: r.lineName,
+            division: r.division,
+            productionDate: recordProductionDayKey(r) ?? null,
+            shift: r.shift,
+            planned,
+            produced,
+            lossParts: r.lossParts ?? Math.max(0, planned - produced),
+            lossTimeMinutes: r.lossTimeMinutes ?? 0,
+            rejections: r.rejections ?? 0,
+            downtimeMinutes: (r.stopEvents ?? []).reduce((sum, se) => sum + (se.durationMinutes ?? 0), 0),
+          };
+        });
+
       await exportReportToExcel({
         filters: { fromDate, toDate, plant, workshop, division, lineName, partFilter, shiftFilter },
         summary,
         detailRows,
         lineSummaryRows,
         hourlyRows,
+        partWiseRows,
       });
 
       Alert.alert(
@@ -1637,6 +1679,11 @@ export default function GenerateReportScreen() {
                   <View style={styles.statCard}>
                     <Text style={styles.statValue}>{formatDowntimeMinutes(summary.downtimeMinutes)}</Text>
                     <Text style={styles.statLabel}>Downtime</Text>
+                  </View>
+                  {/* OT Hours = overtime per line + shift, summed */}
+                  <View style={styles.statCard}>
+                    <Text style={[styles.statValue, { color: summary.otHours > 0 ? '#F2A93B' : undefined }]}>{summary.otHours} h</Text>
+                    <Text style={styles.statLabel}>OT Hours</Text>
                   </View>
                 </View>
 
@@ -2015,7 +2062,7 @@ export default function GenerateReportScreen() {
                       <View style={styles.lineCardTopRow}>
                         <View style={{ flex: 1 }}>
                           <Text style={styles.lineCardTitle}>{b.lineName}</Text>
-                          <Text style={styles.lineCardMeta}>{b.dateLabel} · Shift {b.shift ?? '—'} · {b.records} slot{b.records === 1 ? '' : 's'}</Text>
+                          <Text style={styles.lineCardMeta}>{b.dateLabel} · Shift {b.shift ?? '—'} · {b.records} slot{b.records === 1 ? '' : 's'}{b.otHours > 0 ? ` · OT ${b.otHours}h` : ''}</Text>
                           {b.operatorCount > 0 && (
                             <Text style={styles.lineCardOperators}>
                               Operators ({b.operatorCount}): {b.operatorNames.join(', ')}

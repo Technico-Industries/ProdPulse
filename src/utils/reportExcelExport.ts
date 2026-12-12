@@ -53,6 +53,8 @@ export interface ExcelSummary {
   rejections: number;
   downtimeMinutes: number;
   count: number;
+  // OT hours across the report's line-shifts (utils/otHours).
+  otHours?: number;
 }
 
 export interface ExcelDetailRow {
@@ -87,6 +89,8 @@ export interface ExcelLineSummaryRow {
   lossTimeMinutes: number;
   rejections: number;
   downtimeMinutes: number;
+  // The line's OT hours on that date + shift (utils/otHours).
+  otHours?: number;
   operatorCount: number;
   operatorNames: string[];
 }
@@ -362,6 +366,7 @@ function buildSummarySheet(filters: ExcelFilters, summary: ExcelSummary): XLSX.W
     ['Time Loss (min)', num(summary.lossTimeMinutes), '#,##0" min"'],
     ['Rejections', num(summary.rejections), '#,##0'],
     ['Downtime (min)', num(summary.downtimeMinutes), '#,##0" min"'],
+    ['OT Hours', num(summary.otHours ?? 0), '0.#" h"'],
     ['Slots Recorded', num(summary.count), '#,##0'],
   ];
   metrics.forEach(([label, value, fmt]) => {
@@ -429,7 +434,7 @@ function buildDetailedRecordsSheet(rows: ExcelDetailRow[]): XLSX.WorkSheet {
 
 const LINE_SUMMARY_HEADERS = [
   'Line', 'Date', 'Shift', 'Records', 'Produced', 'Planned', 'Efficiency',
-  'Loss Parts', 'Loss Time', 'Rejections', 'Downtime', 'Operator Count', 'Operator Names',
+  'Loss Parts', 'Loss Time', 'Rejections', 'Downtime', 'OT Hours', 'Operator Count', 'Operator Names',
 ];
 
 function buildLineSummarySheet(rows: ExcelLineSummaryRow[]): XLSX.WorkSheet {
@@ -443,14 +448,14 @@ function buildLineSummarySheet(rows: ExcelLineSummaryRow[]): XLSX.WorkSheet {
       return [
         safe(b.lineName), safe(b.dateLabel), safe(b.shift), num(b.records), num(b.totalProduction),
         num(b.totalExpected), efficiency, num(b.lossParts), num(b.lossTimeMinutes), num(b.rejections),
-        num(b.downtimeMinutes), num(b.operatorCount), safe(b.operatorNames.join(', ')),
+        num(b.downtimeMinutes), num(b.otHours ?? 0), num(b.operatorCount), safe(b.operatorNames.join(', ')),
       ];
     }),
   ];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = [
     { wch: 14 }, { wch: 12 }, { wch: 7 }, { wch: 9 }, { wch: 10 }, { wch: 10 },
-    { wch: 11 }, { wch: 10 }, { wch: 10 }, { wch: 11 }, { wch: 11 }, { wch: 14 }, { wch: 30 },
+    { wch: 11 }, { wch: 10 }, { wch: 10 }, { wch: 11 }, { wch: 11 }, { wch: 10 }, { wch: 14 }, { wch: 30 },
   ];
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: 0, c: LINE_SUMMARY_HEADERS.length - 1 } }) };
   ws['!views'] = [{ state: 'frozen', ySplit: 1, xSplit: 0, topLeftCell: 'A2', activePane: 'bottomLeft' }];
@@ -465,7 +470,8 @@ function buildLineSummarySheet(rows: ExcelLineSummaryRow[]): XLSX.WorkSheet {
   setColumnNumFmt(ws, 8, 1, rows.length, '#,##0" min"'); // Loss Time
   setColumnNumFmt(ws, 9, 1, rows.length, '#,##0'); // Rejections
   setColumnNumFmt(ws, 10, 1, rows.length, '#,##0" min"'); // Downtime
-  setColumnNumFmt(ws, 11, 1, rows.length, '#,##0'); // Operator Count
+  setColumnNumFmt(ws, 11, 1, rows.length, '0.#" h"'); // OT Hours
+  setColumnNumFmt(ws, 12, 1, rows.length, '#,##0'); // Operator Count
 
   return ws;
 }
@@ -887,6 +893,161 @@ function buildHourlyLineSheet(filters: ExcelFilters, lineName: string, lineHourl
   return ws;
 }
 
+// ── PART WISE - WELDING sheet ───────────────────────────────────────────
+// Bawal 1 → Welding only (a line there can run several parts at once —
+// utils/weldingMultiPart). One block per part: a row for every line that
+// produced it, then the part's total; a grand total closes the sheet.
+// Same already-loaded records as the other sheets, same lossParts fallback
+// as the SUMMARY / HOURLY sheets, so the totals reconcile with them.
+
+export interface ExcelPartWiseSourceRow {
+  partName: string | null;
+  lineName: string | null;
+  division: string | null;
+  productionDate: string | null;
+  shift: string | null;
+  planned: number;
+  produced: number;
+  lossParts: number;
+  lossTimeMinutes: number;
+  rejections: number;
+  downtimeMinutes: number;
+}
+
+type PartWiseTotals = {
+  slots: number;
+  produced: number;
+  planned: number;
+  lossParts: number;
+  lossTimeMinutes: number;
+  rejections: number;
+  downtimeMinutes: number;
+  days: Set<string>;
+  shifts: Set<string>;
+  divisions: Set<string>;
+};
+
+const emptyPartWiseTotals = (): PartWiseTotals => ({
+  slots: 0, produced: 0, planned: 0, lossParts: 0, lossTimeMinutes: 0, rejections: 0, downtimeMinutes: 0,
+  days: new Set(), shifts: new Set(), divisions: new Set(),
+});
+
+function addPartWise(t: PartWiseTotals, r: ExcelPartWiseSourceRow) {
+  t.slots += 1;
+  t.produced += num(r.produced);
+  t.planned += num(r.planned);
+  t.lossParts += num(r.lossParts);
+  t.lossTimeMinutes += num(r.lossTimeMinutes);
+  t.rejections += num(r.rejections);
+  t.downtimeMinutes += num(r.downtimeMinutes);
+  if (r.productionDate) t.days.add(r.productionDate);
+  if (r.shift) t.shifts.add(r.shift);
+  if (r.division) t.divisions.add(r.division);
+}
+
+function mergePartWise(into: PartWiseTotals, t: PartWiseTotals) {
+  into.slots += t.slots;
+  into.produced += t.produced;
+  into.planned += t.planned;
+  into.lossParts += t.lossParts;
+  into.lossTimeMinutes += t.lossTimeMinutes;
+  into.rejections += t.rejections;
+  into.downtimeMinutes += t.downtimeMinutes;
+  t.days.forEach((d) => into.days.add(d));
+  t.shifts.forEach((s) => into.shifts.add(s));
+  t.divisions.forEach((d) => into.divisions.add(d));
+}
+
+const PART_WISE_HEADERS = [
+  'Part/Model', 'Line', 'Division', 'Shift', 'Days', 'Slots', 'Produced', 'Planned',
+  'Efficiency', 'Loss Parts', 'Loss Time', 'Rejections', 'Downtime',
+];
+
+const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
+function buildPartWiseSheet(filters: ExcelFilters, rows: ExcelPartWiseSourceRow[]): XLSX.WorkSheet {
+  const ws: XLSX.WorkSheet = {};
+  const merges: XLSX.Range[] = [];
+  const width = PART_WISE_HEADERS.length;
+  let r = 0;
+
+  setCell(ws, r, 0, 'PART WISE REPORT — WELDING (BAWAL 1)', STYLE.title);
+  merges.push({ s: { r, c: 0 }, e: { r, c: width - 1 } });
+  r++;
+  setCell(ws, r, 0, `${formatDateLabel(filters.fromDate)} to ${formatDateLabel(filters.toDate)} · Shift: ${safe(filters.shiftFilter)}`, STYLE.subtitle);
+  merges.push({ s: { r, c: 0 }, e: { r, c: width - 1 } });
+  r += 2;
+
+  const headerRow = r;
+  PART_WISE_HEADERS.forEach((h, c) => setCell(ws, r, c, h, STYLE.tableHeader));
+  r++;
+
+  // part → line → totals
+  const byPart = new Map<string, Map<string, PartWiseTotals>>();
+  rows.forEach((row) => {
+    const part = row.partName?.trim() || 'Unknown part';
+    const line = row.lineName?.trim() || 'Unknown line';
+    const lines = byPart.get(part) ?? new Map<string, PartWiseTotals>();
+    const t = lines.get(line) ?? emptyPartWiseTotals();
+    addPartWise(t, row);
+    lines.set(line, t);
+    byPart.set(part, lines);
+  });
+
+  const eff = (t: PartWiseTotals) => (t.planned > 0 ? Math.round((t.produced / t.planned) * 1000) / 10 : 0);
+  const totalStyle = {
+    font: { bold: true, sz: 11, color: { rgb: COLOR.navy } },
+    fill: { patternType: 'solid', fgColor: { rgb: COLOR.labelFill } },
+    alignment: { horizontal: 'center', vertical: 'center' },
+    border: thinBorder,
+  };
+  const grandStyle = {
+    font: { bold: true, sz: 12, color: { rgb: COLOR.headerText } },
+    fill: { patternType: 'solid', fgColor: { rgb: COLOR.navy } },
+    alignment: { horizontal: 'center', vertical: 'center' },
+    border: thinBorder,
+  };
+  const joined = (s: Set<string>) => (s.size ? Array.from(s).sort(byName).join(', ') : '—');
+  const writeRow = (label: string, line: string, t: PartWiseTotals, style: any) => {
+    const values: (string | number)[] = [
+      label, line, joined(t.divisions), joined(t.shifts), t.days.size, t.slots, t.produced, t.planned,
+      eff(t), t.lossParts, t.lossTimeMinutes, t.rejections, Math.round(t.downtimeMinutes * 100) / 100,
+    ];
+    const fmts = ['', '', '', '', '#,##0', '#,##0', '#,##0', '#,##0', '0.0"%"', '#,##0', '#,##0" min"', '#,##0', '#,##0" min"'];
+    values.forEach((v, c) => setCell(ws, r, c, v, style, fmts[c] || undefined));
+    r++;
+  };
+
+  const grand = emptyPartWiseTotals();
+  Array.from(byPart.keys()).sort(byName).forEach((part) => {
+    const lines = byPart.get(part)!;
+    const partTotal = emptyPartWiseTotals();
+    Array.from(lines.keys()).sort(byName).forEach((line, i) => {
+      const t = lines.get(line)!;
+      writeRow(part, line, t, dataCellStyle(i % 2 === 1));
+      mergePartWise(partTotal, t);
+      mergePartWise(grand, t);
+    });
+    writeRow(`Total — ${part}`, `${lines.size} line${lines.size === 1 ? '' : 's'}`, partTotal, totalStyle);
+  });
+  if (byPart.size) writeRow('GRAND TOTAL', `${byPart.size} part${byPart.size === 1 ? '' : 's'}`, grand, grandStyle);
+  else {
+    setCell(ws, r, 0, 'No welding production in the selected filters.', STYLE.subtitle);
+    merges.push({ s: { r, c: 0 }, e: { r, c: width - 1 } });
+    r++;
+  }
+
+  ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(headerRow, r - 1), c: width - 1 } });
+  ws['!merges'] = merges;
+  ws['!cols'] = [
+    { wch: 26 }, { wch: 16 }, { wch: 12 }, { wch: 8 }, { wch: 7 }, { wch: 7 }, { wch: 11 }, { wch: 11 },
+    { wch: 11 }, { wch: 11 }, { wch: 11 }, { wch: 11 }, { wch: 11 },
+  ];
+  ws['!rows'] = [{ hpx: 28 }];
+  ws['!views'] = [{ state: 'frozen', ySplit: headerRow + 1, xSplit: 0, topLeftCell: `A${headerRow + 2}`, activePane: 'bottomLeft' }];
+  return ws;
+}
+
 function reportFileName(filters: ExcelFilters) {
   return `Production_Report_${filters.fromDate}_to_${filters.toDate}.xlsx`;
 }
@@ -904,13 +1065,19 @@ export async function exportReportToExcel(params: {
   // Optional — omitting it (or passing []) just skips the HOURLY sheets,
   // so existing/older callers of this function keep working unchanged.
   hourlyRows?: ExcelHourlySourceRow[];
+  // Optional — Bawal 1 Welding records only; the PART WISE - WELDING sheet
+  // is added when there are any.
+  partWiseRows?: ExcelPartWiseSourceRow[];
 }): Promise<void> {
-  const { filters, summary, detailRows, lineSummaryRows, hourlyRows = [] } = params;
+  const { filters, summary, detailRows, lineSummaryRows, hourlyRows = [], partWiseRows = [] } = params;
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, buildSummarySheet(filters, summary), 'SUMMARY');
   XLSX.utils.book_append_sheet(wb, buildDetailedRecordsSheet(detailRows), 'DETAILED RECORDS');
   XLSX.utils.book_append_sheet(wb, buildLineSummarySheet(lineSummaryRows), 'LINE SUMMARY');
+  if (partWiseRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, buildPartWiseSheet(filters, partWiseRows), 'PART WISE - WELDING');
+  }
 
   if (hourlyRows.length > 0) {
     XLSX.utils.book_append_sheet(wb, buildHourlyReportSheet(filters, hourlyRows), 'HOURLY REPORT');
@@ -920,7 +1087,7 @@ export async function exportReportToExcel(params: {
     // so "HHL-2" sorts before "HHL-10") for a stable, readable tab order.
     const lineNames = Array.from(new Set(hourlyRows.map((r) => r.lineName).filter((n): n is string => !!n)))
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
-    const usedSheetNames = new Set<string>(['SUMMARY', 'DETAILED RECORDS', 'LINE SUMMARY', 'HOURLY REPORT']);
+    const usedSheetNames = new Set<string>(['SUMMARY', 'DETAILED RECORDS', 'LINE SUMMARY', 'PART WISE - WELDING', 'HOURLY REPORT']);
     lineNames.forEach((lineName) => {
       const lineRows = hourlyRows.filter((r) => r.lineName === lineName);
       const sheetName = hourlySheetName(lineName, usedSheetNames);

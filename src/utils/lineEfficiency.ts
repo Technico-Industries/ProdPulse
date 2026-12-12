@@ -58,6 +58,8 @@ export interface EfficiencyRecord {
   id?: string | null;
   slotIndex?: number | null;
   partSegment?: string | null; // null = 'full', else 'before' / 'after'
+  // Bawal 1 → Welding multi-part track (utils/weldingMultiPart); missing = 1.
+  trackIndex?: number | null;
   createdAtMs?: number | null;
   updatedAtMs?: number | null;
   // Detail-sheet fields (all optional — older callers don't pass them).
@@ -110,6 +112,9 @@ export interface LiveSession {
   // Which run of the line's session this is (utils/endProduction
   // sessionInstanceOf) — checked by the admin End Production action.
   sessionInstance?: string | null;
+  // Bawal 1 → Welding multi-part track (utils/weldingMultiPart). Set = only
+  // that part's records belong to this session; unset = the whole line's.
+  trackIndex?: number | null;
   // Slot schedule of the session (optional — older callers don't pass
   // them; without them no slot can be judged "ended without an entry").
   otHours?: number | null;
@@ -209,9 +214,15 @@ export interface LineCard {
 
 // Same deterministic ID RecordProductionScreen's productionRecordId() writes.
 function canonicalRecordId(r: EfficiencyRecord, segment: string): string {
-  return ['pr', r.productionDate ?? '', r.lineId ?? '', r.shift ?? '', String(r.slotIndex), segment]
-    .map((v) => encodeURIComponent(v))
-    .join('|');
+  const parts = ['pr', r.productionDate ?? '', r.lineId ?? '', r.shift ?? '', String(r.slotIndex), segment];
+  const track = recordTrack(r);
+  if (track > 1) parts.push(`t${track}`);
+  return parts.map((v) => encodeURIComponent(v)).join('|');
+}
+
+function recordTrack(r: EfficiencyRecord): number {
+  const t = r.trackIndex;
+  return typeof t === 'number' && Number.isInteger(t) && t >= 1 ? t : 1;
 }
 
 // One logical slot is stored as either ONE 'full' record or a 'before' +
@@ -226,16 +237,19 @@ function canonicalRecordId(r: EfficiencyRecord, segment: string): string {
 // Expects records of ONE session (line + date + shift).
 export function dedupeSlotRecords<R extends EfficiencyRecord>(records: R[]): R[] {
   const loose: R[] = [];
-  const bySlot = new Map<number, Map<string, R[]>>();
+  // Keyed by track + slot: parts running side by side on one Bawal 1
+  // Welding line (utils/weldingMultiPart) are separate slots, never duplicates.
+  const bySlot = new Map<string, Map<string, R[]>>();
   records.forEach((r) => {
     if (typeof r.slotIndex !== 'number' || !Number.isFinite(r.slotIndex)) {
       loose.push(r);
       return;
     }
     const seg = r.partSegment ?? 'full';
-    const segs = bySlot.get(r.slotIndex) ?? new Map<string, R[]>();
+    const slotKey = `${recordTrack(r)}|${r.slotIndex}`;
+    const segs = bySlot.get(slotKey) ?? new Map<string, R[]>();
     segs.set(seg, [...(segs.get(seg) ?? []), r]);
-    bySlot.set(r.slotIndex, segs);
+    bySlot.set(slotKey, segs);
   });
 
   const out: R[] = [...loose];
@@ -273,7 +287,8 @@ export function recordsForSession<R extends EfficiencyRecord>(session: LiveSessi
         r.lineId === session.lineId &&
         r.productionDate != null &&
         r.productionDate === session.productionDate &&
-        (session.shift == null || r.shift === session.shift)
+        (session.shift == null || r.shift === session.shift) &&
+        (session.trackIndex == null || recordTrack(r) === session.trackIndex)
     )
   );
 }
@@ -560,6 +575,32 @@ export interface LiveLine extends LineCard {
   supervisorName: string | null;
   lossReasons: string[];
   slots: SlotBar[];
+  // The latest saved slot split by part, for a Bawal 1 Welding line running
+  // more than one part side by side (utils/weldingMultiPart) — each part's
+  // own count for that hour instead of only their sum. Empty otherwise.
+  lastSlotParts: { partName: string; pcs: number }[];
+}
+
+// The latest saved slot's output per running part (track), in track order.
+// Returns [] unless two or more parts saved that slot.
+export function lastSlotByPart(slots: SlotBar[], sessionRecords: EfficiencyRecord[]): { partName: string; pcs: number }[] {
+  const saved = slots.filter((s) => s.state === 'saved');
+  if (saved.length === 0) return [];
+  const last = saved.reduce((a, b) => (b.endAbs > a.endAbs ? b : a));
+  const byTrack = new Map<number, { partName: string; pcs: number }>();
+  sessionRecords.forEach((r) => {
+    if (r.slotIndex !== last.index) return;
+    const t = recordTrack(r);
+    const cur = byTrack.get(t) ?? { partName: '', pcs: 0 };
+    cur.pcs += num(r.producedThisSlot);
+    // A changeover slot: the part running at the end of the hour.
+    if (r.partName && (!cur.partName || r.partSegment === 'after')) cur.partName = r.partName;
+    byTrack.set(t, cur);
+  });
+  if (byTrack.size < 2) return [];
+  return [...byTrack.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([t, v]) => ({ partName: v.partName || `Part ${t}`, pcs: v.pcs }));
 }
 
 export function buildLiveLines(
@@ -585,6 +626,7 @@ export function buildLiveLines(
         supervisorName: null,
         lossReasons: [],
         slots: [],
+        lastSlotParts: [],
       };
     }
     const recs = recordsForSession(session, records);
@@ -630,6 +672,7 @@ export function buildLiveLines(
       supervisorName: session.currentSupervisorName ?? latestRec?.supervisorName ?? session.supervisorName ?? null,
       lossReasons,
       slots,
+      lastSlotParts: lastSlotByPart(slots, recs),
     };
   });
 }
