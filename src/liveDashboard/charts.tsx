@@ -478,10 +478,13 @@ export function HourlyPlanChart({ hours, nowAbs, title }: {
   const [ref, { width, height }] = useSize<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
   const id = safeId(useId());
-  const p = useTween(hours.map((h) => h.plan ?? 0), 1100);
-  const a = useTween(hours.map((h) => h.actual ?? 0), 1100);
+  // Plotted as achievement % (good ÷ plan), not pieces: some slots run 75 min
+  // instead of 60, so raw quantities would make those hours look inflated.
+  // The plan is the 100% target line in every saved hour.
+  const p = useTween(hours.map((h) => (h.plan == null ? 0 : 100)), 1100);
+  const a = useTween(hours.map((h) => h.achievementPct ?? 0), 1100);
   const [reveal] = useTween([1], 1600);
-  const max = niceMax(Math.max(1, ...hours.map((h) => Math.max(h.plan ?? 0, h.actual ?? 0))) * 1.1);
+  const max = niceMax(Math.max(100, ...hours.map((h) => h.achievementPct ?? 0)) * 1.1);
   const rows: ValueRow[] = [
     { label: 'Plan', values: hours.map((h) => fmtInt(h.plan)) },
     { label: 'Actual', values: hours.map((h) => fmtInt(h.actual)) },
@@ -515,7 +518,7 @@ export function HourlyPlanChart({ hours, nowAbs, title }: {
               </clipPath>
             </defs>
             {now >= 0 ? <rect className="ld-todayband" x={f.m.left + f.band * now} y={f.m.top} width={f.band} height={f.ih} /> : null}
-            <Axes f={f} days={hours.map((x) => ({ key: String(x.hourStartAbs), label: x.label, isToday: false }))} rows={rows} unit="pcs" hover={hover} />
+            <Axes f={f} days={hours.map((x) => ({ key: String(x.hourStartAbs), label: x.label, isToday: false }))} rows={rows} unit="%" hover={hover} />
             <g clipPath={`url(#${id}-reveal)`}>
               {runs.map((run) => (run.length > 1 ? (
                 <path key={`f${run[0]}`} d={`${smoothPath(run.map(actPt))}L${f.cx(run[run.length - 1])},${f.base}L${f.cx(run[0])},${f.base}Z`} fill={`url(#${id}-area)`} />
@@ -544,9 +547,10 @@ export function HourlyPlanChart({ hours, nowAbs, title }: {
               i={hover}
               title={`${h.label}${hover === now ? ' (current hour)' : ''}`}
               lines={h.plan == null ? [{ label: 'Production', value: 'Not saved' }] : [
-                { label: 'Plan', value: `${fmtInt(h.plan)} pcs`, swatch: 'var(--hour-plan)' },
-                { label: 'Actual (good)', value: `${fmtInt(h.actual)} pcs`, swatch: 'var(--good)' },
-                { label: 'Achievement', value: fmtPct(h.achievementPct) },
+                { label: 'Achievement', value: fmtPct(h.achievementPct), swatch: 'var(--good)' },
+                { label: 'Target', value: '100%', swatch: 'var(--hour-plan)' },
+                { label: 'Plan', value: `${fmtInt(h.plan)} pcs` },
+                { label: 'Actual (good)', value: `${fmtInt(h.actual)} pcs` },
                 { label: 'Lines reported', value: fmtInt(h.lineCount) },
               ]}
             />

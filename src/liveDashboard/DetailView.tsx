@@ -500,8 +500,8 @@ export default function DetailView({ data, detail, days, dayLabel, onClose }: {
         <Stat label="Lines producing" value={fmtInt(linesProducing)} />
       </>;
       body = <>
-        <DPanel title="Plan vs actual per hour" meta="Amber = plan · blue = actual" wide chart>
-          <HourlyPlanChart title="Plan versus actual good production per hour, today" hours={hours} nowAbs={millisToProductionDayMinute(T, data.nowMs)} />
+        <DPanel title="Plan vs actual per hour" meta="Amber = plan (100%) · blue = actual achievement %" wide chart>
+          <HourlyPlanChart title="Hourly achievement percentage against the 100% plan, today" hours={hours} nowAbs={millisToProductionDayMinute(T, data.nowMs)} />
         </DPanel>
         <DPanel title="Per hour" wide>
           <Table

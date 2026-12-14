@@ -251,17 +251,17 @@ export default function LiveDashboardView({ data, deniedMessage, filter, onFilte
         <div className="ld-grid">
           <Panel
             className="ld-span2"
-            title="Plan vs actual per hour · today"
+            title="Plan vs actual per hour · today (achievement %)"
             onOpen={open('hourly')}
             legend={
               <span className="ld-legend">
-                <span><i className="ld-sw ld-sw--hourplan" />Plan</span>
-                <span><i className="ld-sw ld-sw--good" />Actual</span>
+                <span><i className="ld-sw ld-sw--hourplan" />Plan (100%)</span>
+                <span><i className="ld-sw ld-sw--good" />Actual %</span>
               </span>
             }
           >
             <HourlyPlanChart
-              title="Plan versus actual good production per hour, today"
+              title="Hourly achievement percentage against the 100% plan, today"
               hours={hourlyPlan(week.records, data.todayKey)}
               nowAbs={millisToProductionDayMinute(data.todayKey, data.nowMs)}
             />
