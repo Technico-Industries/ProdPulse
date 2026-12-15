@@ -35,7 +35,6 @@ import {
   Alert,
   Share,
   Modal,
-  Dimensions,
   Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -54,14 +53,15 @@ import {
   totalDowntimeMinutes,
 } from '../utils/downtime';
 import { PLANTS, WORKSHOPS, divisionsForWorkshop, workshopHasDivisions } from '../constants/lineOptions';
-// npm install react-native-gifted-charts react-native-svg
-import { BarChart, LineChart, PieChart } from 'react-native-gifted-charts';
+// Report charts are a web-only feature; mobile keeps the summary + tables.
+import WebReportCharts from '../components/reportCharts/WebReportCharts';
+const IS_WEB = Platform.OS === 'web';
 // npm install xlsx-js-style && npx expo install expo-file-system expo-sharing
 // (xlsx-js-style, not xlsx — the plain SheetJS Community build strips cell
 // styles on write, so it can't produce the styled report in reportExcelExport.ts)
 import { exportReportToExcel, ExcelDetailRow, ExcelLineSummaryRow, ExcelHourlySourceRow, ExcelPartWiseSourceRow } from '../utils/reportExcelExport';
 import { isMultiPartWeldingLine } from '../utils/weldingMultiPart';
-import { otHoursTotal, workedOtHours } from '../utils/otHours';
+import { otHoursByLineShift, otHoursTotal, workedOtHours } from '../utils/otHours';
 
 // A record's OT hours: stored on newer records, else from its slot window.
 const recordOtHours = (r: { otHours?: number | null } & Parameters<typeof workedOtHours>[0]) =>
@@ -319,20 +319,6 @@ function formatDateTime(ms: number | null) {
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
-
-// Cards whose content genuinely grows with data count (a horizontal bar
-// chart's rows, or a per-line/per-operator status list) should size exactly
-// to that content up to `cap`, and only then scroll internally — so a
-// report with 3 lines stays compact, and a report with 40 lines scrolls
-// inside its own card instead of stretching the whole page.
-function ScrollCappedBody({ naturalHeight, cap, children }: { naturalHeight: number; cap: number; children: React.ReactNode }) {
-  if (naturalHeight <= cap) return <>{children}</>;
-  return (
-    <ScrollView style={{ maxHeight: cap }} nestedScrollEnabled showsVerticalScrollIndicator>
-      {children}
-    </ScrollView>
-  );
-}
 
 export default function GenerateReportScreen() {
   const navigation = useNavigation<any>();
@@ -940,98 +926,6 @@ export default function GenerateReportScreen() {
     return Array.from(map.values()).sort((a, b) => a.lineName.localeCompare(b.lineName));
   }, [byLine]);
 
-  // gifted-charts' BarChart has no dedicated "grouped bar" prop — the
-  // documented way to get a grouped/paired bar chart is a flat bar list
-  // where each pair (produced, planned) uses a small `spacing` to sit
-  // close together, and the label is set once on the first bar of the
-  // pair so it renders centered under that pair.
-  const PRODUCED_COLOR = '#4C9A6A';
-  const PLANNED_COLOR = '#F2A93B';
-  const GROUP_INNER_SPACING = 2;
-  const GROUP_OUTER_SPACING = 22;
-  const BAR_WIDTH = 16;
-
-  // Horizontal bar charts (Efficiency by Line, Downtime, Part-wise
-  // Production, Operator Distribution) — sized so a report with just a
-  // couple of bars still reads as a real chart (180px floor) rather than a
-  // squashed sliver, while more bars still get proportionally more room.
-  const HBAR_WIDTH = 18;
-  const HBAR_SPACING = 22;
-  function horizontalBarChartHeight(count: number) {
-    if (count === 0) return 0;
-    return Math.max(180, count * 55);
-  }
-
-  // Vertical bar / line charts don't need MORE height for more bars (that's
-  // a width concern — more bars sit side by side, handled by the existing
-  // horizontal ScrollView on those charts) — they just need a fixed height
-  // for the value scale itself.
-  const VBAR_CHART_HEIGHT = 240;
-  const LINE_CHART_HEIGHT = 260;
-
-  // Cards whose content genuinely grows with data count (a horizontal bar
-  // chart's rows, or a per-line/per-operator status list) should size
-  // exactly to that content up to this cap, and only then scroll
-  // internally — so a report with 3 lines stays compact, and a report with
-  // 40 lines scrolls inside its own card instead of stretching the whole
-  // page.
-  const CHART_SCROLL_CAP = 340;
-  const LIST_SCROLL_CAP = 220;
-
-  const productionVsPlannedBarData = useMemo(() => {
-    const data: any[] = [];
-    lineTotals.forEach((l) => {
-      data.push({
-        value: l.produced,
-        frontColor: PRODUCED_COLOR,
-        spacing: GROUP_INNER_SPACING,
-        label: l.lineName,
-        labelTextStyle: { color: '#8A96A3', fontSize: 10.5 },
-      });
-      data.push({
-        value: l.planned,
-        frontColor: PLANNED_COLOR,
-        spacing: GROUP_OUTER_SPACING,
-      });
-    });
-    return data;
-  }, [lineTotals]);
-
-  const chartWidth = Math.max(
-    Dimensions.get('window').width - 40,
-    lineTotals.length * (BAR_WIDTH * 2 + GROUP_INNER_SPACING + GROUP_OUTER_SPACING) + 40
-  );
-
-  // ── Chart data: Efficiency by Line ──────────────────────────────────────
-  // Re-aggregates lineTotals (already computed above) into a % figure per
-  // line, color-coded by the standard efficiency bands.
-  function efficiencyColor(pct: number) {
-    if (pct >= 95) return '#4C9A6A'; // green
-    if (pct >= 85) return '#D9C441'; // yellow
-    if (pct >= 70) return '#E07B39'; // orange
-    return '#D64545'; // red
-  }
-
-  const efficiencyByLine = useMemo(() => {
-    return lineTotals
-      .map((l) => ({
-        lineName: l.lineName,
-        efficiency: l.planned > 0 ? Math.round((l.produced / l.planned) * 1000) / 10 : 0,
-      }))
-      .sort((a, b) => b.efficiency - a.efficiency);
-  }, [lineTotals]);
-
-  const efficiencyBarData = useMemo(
-    () =>
-      efficiencyByLine.map((l) => ({
-        value: l.efficiency,
-        label: l.lineName,
-        frontColor: efficiencyColor(l.efficiency),
-        labelTextStyle: { color: '#8A96A3', fontSize: 10.5 },
-      })),
-    [efficiencyByLine]
-  );
-
   // ── Chart data: Production Trend ────────────────────────────────────────
   // Groups every matching record by its productionDate (falling back to a
   // date derived from createdAt for older records without that field —
@@ -1049,30 +943,31 @@ export default function GenerateReportScreen() {
       .map(([date, produced]) => ({ date, produced }));
   }, [records]);
 
-  const productionTrendLineData = useMemo(
-    () =>
-      productionTrend.map((p) => ({
-        value: p.produced,
-        // Trim to MM-DD so multi-week ranges don't overlap on screen; the
-        // full date is still available via the point's dataPointText/tooltip.
-        label: p.date.slice(5),
-        labelTextStyle: { color: '#8A96A3', fontSize: 10 },
-        dataPointText: String(p.produced),
-      })),
-    [productionTrend]
-  );
-
-  const trendChartWidth = Math.max(
-    Dimensions.get('window').width - 40,
-    productionTrend.length * 56 + 40
-  );
+  // ── Chart data: OT Trend ───────────────────────────────────────────────
+  // OT line-hours per production day, by the same rule as the summary's OT
+  // Hours (utils/otHours: once per line + shift + day). Every day that has
+  // production appears, with 0 where no line ran OT, so the trend is honest.
+  const otTrend = useMemo(() => {
+    const byDay = new Map<string, { hours: number; lines: Set<string> }>();
+    productionTrend.forEach((t) => byDay.set(t.date, { hours: 0, lines: new Set() }));
+    otHoursByLineShift(records.map((r) => ({ ...r, productionDate: recordProductionDayKey(r) ?? 'unknown' })))
+      .forEach((l) => {
+        if (l.otHours <= 0) return;
+        const day = l.productionDate ?? 'unknown';
+        const cur = byDay.get(day) ?? { hours: 0, lines: new Set<string>() };
+        cur.hours += l.otHours;
+        cur.lines.add(l.lineId);
+        byDay.set(day, cur);
+      });
+    return Array.from(byDay.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, v]) => ({ date, hours: v.hours, lines: v.lines.size }));
+  }, [records, productionTrend]);
 
   // ── Chart data: Loss Analysis ───────────────────────────────────────────
   // Groups every record's lossParts by its reason — lossReasonLabel when the
   // supervisor logged one explicitly, otherwise the same derived-from-stops
   // fallback the record list below already uses, otherwise "Unspecified".
-  const LOSS_CHART_COLORS = ['#D64545', '#E07B39', '#D9C441', '#3E7CB1', '#8A5CF5', '#4C9A6A', '#8A96A3'];
-
   const lossByReason = useMemo(() => {
     const map = new Map<string, number>();
     records.forEach((r) => {
@@ -1087,33 +982,16 @@ export default function GenerateReportScreen() {
         reason,
         parts,
         pct: totalLoss > 0 ? Math.round((parts / totalLoss) * 1000) / 10 : 0,
-        color: LOSS_CHART_COLORS[i % LOSS_CHART_COLORS.length],
       }))
       .sort((a, b) => b.parts - a.parts);
   }, [records]);
 
-  const lossDonutData = useMemo(
-    () => lossByReason.map((l) => ({ value: l.parts, color: l.color, text: `${l.pct}%` })),
-    [lossByReason]
-  );
-  const totalLossParts = useMemo(() => lossByReason.reduce((s, l) => s + l.parts, 0), [lossByReason]);
 
   // ── Chart data: Downtime Analysis ───────────────────────────────────────
   // The same stop intervals as the Downtime total, by reason.
   const downtimeByReason = useMemo(
     () => groupDowntimeByReason(downtimeIntervals).map((d) => ({ reason: d.reason, minutes: Math.round(d.minutes) })),
     [downtimeIntervals]
-  );
-
-  const downtimeBarData = useMemo(
-    () =>
-      downtimeByReason.map((d, i) => ({
-        value: d.minutes,
-        label: d.reason,
-        frontColor: LOSS_CHART_COLORS[i % LOSS_CHART_COLORS.length],
-        labelTextStyle: { color: '#8A96A3', fontSize: 10.5 },
-      })),
-    [downtimeByReason]
   );
 
   // ── Chart data: Rejection Analysis ──────────────────────────────────────
@@ -1130,17 +1008,6 @@ export default function GenerateReportScreen() {
       .sort((a, b) => b.rejections - a.rejections);
   }, [records]);
 
-  const rejectionBarData = useMemo(
-    () =>
-      rejectionsByPart.map((p) => ({
-        value: p.rejections,
-        label: p.part,
-        frontColor: '#D64545',
-        labelTextStyle: { color: '#8A96A3', fontSize: 10.5 },
-      })),
-    [rejectionsByPart]
-  );
-
   // ── Chart data: Part-wise Production ────────────────────────────────────
   // Sums producedThisSlot by part name across every matching record.
   const productionByPart = useMemo(() => {
@@ -1153,17 +1020,6 @@ export default function GenerateReportScreen() {
       .map(([part, produced]) => ({ part, produced }))
       .sort((a, b) => b.produced - a.produced);
   }, [records]);
-
-  const partProductionBarData = useMemo(
-    () =>
-      productionByPart.map((p, i) => ({
-        value: p.produced,
-        label: p.part,
-        frontColor: LOSS_CHART_COLORS[i % LOSS_CHART_COLORS.length],
-        labelTextStyle: { color: '#8A96A3', fontSize: 10.5 },
-      })),
-    [productionByPart]
-  );
 
   // ── Chart data: Operator Distribution ───────────────────────────────────
   // Each record carries its whole session's operator roster (see
@@ -1188,17 +1044,6 @@ export default function GenerateReportScreen() {
     });
     return Array.from(map.values()).sort((a, b) => b.produced - a.produced);
   }, [records]);
-
-  const operatorBarData = useMemo(
-    () =>
-      operatorDistribution.map((o) => ({
-        value: o.produced,
-        label: o.name,
-        frontColor: '#3E7CB1',
-        labelTextStyle: { color: '#8A96A3', fontSize: 10.5 },
-      })),
-    [operatorDistribution]
-  );
 
   const handleShare = async () => {
     const lineName = selectedLineId ? allLines.find((l) => l.id === selectedLineId)?.lineName ?? null : null;
@@ -1618,10 +1463,12 @@ export default function GenerateReportScreen() {
                 <View style={styles.resultsHeader}>
                   <Text style={styles.sectionLabel}>SUMMARY</Text>
                   <View style={styles.resultsHeaderActions}>
-                    <Pressable onPress={() => setShowCharts((v) => !v)} style={styles.viewChartsButton} hitSlop={8}>
-                      <Text style={styles.viewChartsButtonIcon}>📈</Text>
-                      <Text style={styles.viewChartsButtonText}>{showCharts ? 'Hide Charts' : 'View Charts'}</Text>
-                    </Pressable>
+                    {IS_WEB && (
+                      <Pressable onPress={() => setShowCharts((v) => !v)} style={styles.viewChartsButton} hitSlop={8}>
+                        <Ionicons name={showCharts ? 'eye-off-outline' : 'bar-chart-outline'} size={15} color="#3E7CB1" />
+                        <Text style={styles.viewChartsButtonText}>{showCharts ? 'Hide Charts' : 'View Charts'}</Text>
+                      </Pressable>
+                    )}
                     <Pressable
                       onPress={handleExportExcel}
                       disabled={exportingExcel}
@@ -1687,364 +1534,20 @@ export default function GenerateReportScreen() {
                   </View>
                 </View>
 
-                {showCharts && (
+                {IS_WEB && showCharts && (
                   <View style={styles.chartsSection}>
                     <Text style={styles.sectionLabel}>REPORT CHARTS</Text>
-
-                    <View style={styles.chartCard}>
-                      <Text style={styles.chartTitle}>Production vs Planned</Text>
-                      <Text style={styles.chartSubtitle}>By production line — which lines hit target</Text>
-
-                      <View style={styles.chartLegendRow}>
-                        <View style={styles.legendItem}>
-                          <View style={[styles.legendDot, { backgroundColor: PRODUCED_COLOR }]} />
-                          <Text style={styles.legendText}>Produced</Text>
-                        </View>
-                        <View style={styles.legendItem}>
-                          <View style={[styles.legendDot, { backgroundColor: PLANNED_COLOR }]} />
-                          <Text style={styles.legendText}>Planned</Text>
-                        </View>
-                      </View>
-
-                      {lineTotals.length === 0 ? (
-                        <Text style={styles.muted}>No line data for this selection.</Text>
-                      ) : (
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                          <BarChart
-                            data={productionVsPlannedBarData}
-                            width={chartWidth}
-                            height={VBAR_CHART_HEIGHT}
-                            barWidth={BAR_WIDTH}
-                            barBorderRadius={4}
-                            noOfSections={4}
-                            xAxisThickness={1}
-                            xAxisColor="#2C343C"
-                            yAxisThickness={0}
-                            yAxisTextStyle={{ color: '#8A96A3', fontSize: 10.5 }}
-                            xAxisLabelTextStyle={{ color: '#8A96A3', fontSize: 10.5 }}
-                            rulesColor="#2C343C"
-                            rulesType="dashed"
-                            hideRules={false}
-                            isAnimated
-                          />
-                        </ScrollView>
-                      )}
-
-                      {/* Explicit per-line target status — the bars already show this
-                          visually, but this makes "which lines achieved target" a
-                          direct read rather than a bar-height comparison. */}
-                      <ScrollCappedBody naturalHeight={lineTotals.length * 30 + 20} cap={LIST_SCROLL_CAP}>
-                        <View style={styles.lineStatusList}>
-                          {lineTotals.map((l) => {
-                            const metTarget = l.planned > 0 && l.produced >= l.planned;
-                            return (
-                              <View key={l.lineName} style={styles.lineStatusRow}>
-                                <View style={[styles.lineStatusDot, { backgroundColor: metTarget ? '#4C9A6A' : '#D64545' }]} />
-                                <Text style={styles.lineStatusName} numberOfLines={1}>{l.lineName}</Text>
-                                <Text style={styles.lineStatusValue}>{l.produced} / {l.planned}</Text>
-                              </View>
-                            );
-                          })}
-                        </View>
-                      </ScrollCappedBody>
-                    </View>
-
-                    {/* 1. Efficiency by Line — horizontal bar, color-coded by band */}
-                    <View style={[styles.chartCard, { marginTop: 14 }]}>
-                      <Text style={styles.chartTitle}>Efficiency by Line</Text>
-                      <Text style={styles.chartSubtitle}>Produced ÷ Planned, per line</Text>
-
-                      <View style={styles.chartLegendRow}>
-                        <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: '#4C9A6A' }]} /><Text style={styles.legendText}>≥95%</Text></View>
-                        <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: '#D9C441' }]} /><Text style={styles.legendText}>85–94%</Text></View>
-                        <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: '#E07B39' }]} /><Text style={styles.legendText}>70–84%</Text></View>
-                        <View style={styles.legendItem}><View style={[styles.legendDot, { backgroundColor: '#D64545' }]} /><Text style={styles.legendText}>&lt;70%</Text></View>
-                      </View>
-
-                      {efficiencyByLine.length === 0 ? (
-                        <Text style={styles.muted}>No line data for this selection.</Text>
-                      ) : efficiencyByLine.length === 1 ? (
-                        // One line doesn't need a chart's worth of axes and
-                        // spacing — a compact progress bar reads faster.
-                        <View style={styles.compactEfficiencyCard}>
-                          <View style={styles.compactEfficiencyHeader}>
-                            <Text style={styles.compactEfficiencyLine} numberOfLines={1}>{efficiencyByLine[0].lineName}</Text>
-                            <Text style={[styles.compactEfficiencyPct, { color: efficiencyColor(efficiencyByLine[0].efficiency) }]}>
-                              {efficiencyByLine[0].efficiency}%
-                            </Text>
-                          </View>
-                          <View style={styles.compactEfficiencyTrack}>
-                            <View
-                              style={[
-                                styles.compactEfficiencyFill,
-                                {
-                                  width: `${Math.max(0, Math.min(100, efficiencyByLine[0].efficiency))}%`,
-                                  backgroundColor: efficiencyColor(efficiencyByLine[0].efficiency),
-                                },
-                              ]}
-                            />
-                          </View>
-                        </View>
-                      ) : (
-                        <ScrollCappedBody naturalHeight={horizontalBarChartHeight(efficiencyByLine.length)} cap={CHART_SCROLL_CAP}>
-                          <BarChart
-                            data={efficiencyBarData}
-                            horizontal
-                            width={Dimensions.get('window').width - 100}
-                            height={horizontalBarChartHeight(efficiencyByLine.length)}
-                            barWidth={HBAR_WIDTH}
-                            spacing={HBAR_SPACING}
-                            barBorderRadius={4}
-                            noOfSections={4}
-                            maxValue={Math.max(100, ...efficiencyByLine.map((l) => l.efficiency))}
-                            xAxisThickness={0}
-                            yAxisThickness={0}
-                            yAxisTextStyle={{ color: '#8A96A3', fontSize: 11 }}
-                            xAxisLabelTextStyle={{ color: '#8A96A3', fontSize: 10.5 }}
-                            rulesColor="#2C343C"
-                            rulesType="dashed"
-                            isAnimated
-                          />
-                        </ScrollCappedBody>
-                      )}
-                    </View>
-
-                    {/* 2. Production Trend — line chart, works for 1 day or a range */}
-                    <View style={[styles.chartCard, { marginTop: 14 }]}>
-                      <Text style={styles.chartTitle}>Production Trend</Text>
-                      <Text style={styles.chartSubtitle}>Produced quantity by production date</Text>
-
-                      {productionTrend.length === 0 ? (
-                        <Text style={styles.muted}>No production data for this selection.</Text>
-                      ) : productionTrend.length === 1 ? (
-                        // A single point doesn't really read as a "trend" — show
-                        // it as a plain stat instead of a one-dot line chart.
-                        <View style={styles.singleTrendPoint}>
-                          <Text style={styles.singleTrendValue}>{productionTrend[0].produced}</Text>
-                          <Text style={styles.singleTrendLabel}>produced on {productionTrend[0].date}</Text>
-                        </View>
-                      ) : (
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                          <LineChart
-                            data={productionTrendLineData}
-                            width={trendChartWidth}
-                            height={LINE_CHART_HEIGHT}
-                            color="#3E7CB1"
-                            thickness={2}
-                            dataPointsColor="#3E7CB1"
-                            dataPointsRadius={4}
-                            textColor="#8A96A3"
-                            textFontSize={10}
-                            startFillColor="#3E7CB1"
-                            endFillColor="#3E7CB1"
-                            startOpacity={0.25}
-                            endOpacity={0.02}
-                            areaChart
-                            yAxisThickness={0}
-                            xAxisThickness={1}
-                            xAxisColor="#2C343C"
-                            yAxisTextStyle={{ color: '#8A96A3', fontSize: 10.5 }}
-                            rulesColor="#2C343C"
-                            rulesType="dashed"
-                            isAnimated
-                          />
-                        </ScrollView>
-                      )}
-                    </View>
-
-                    {/* 3. Loss Analysis — donut, grouped by loss reason */}
-                    <View style={[styles.chartCard, { marginTop: 14 }]}>
-                      <Text style={styles.chartTitle}>Loss Analysis</Text>
-                      <Text style={styles.chartSubtitle}>Loss parts grouped by reason</Text>
-
-                      {lossByReason.length === 0 ? (
-                        <Text style={styles.muted}>No loss recorded for this selection.</Text>
-                      ) : (
-                        <View style={styles.donutRow}>
-                          <PieChart
-                            data={lossDonutData}
-                            donut
-                            radius={72}
-                            innerRadius={46}
-                            innerCircleColor="#1D2329"
-                            centerLabelComponent={() => (
-                              <View style={{ alignItems: 'center' }}>
-                                <Text style={styles.donutCenterValue}>{totalLossParts}</Text>
-                                <Text style={styles.donutCenterLabel}>lost</Text>
-                              </View>
-                            )}
-                          />
-                          <View style={styles.donutLegend}>
-                            <ScrollCappedBody naturalHeight={lossByReason.length * 26} cap={160}>
-                              {lossByReason.map((l) => (
-                                <View key={l.reason} style={styles.donutLegendRow}>
-                                  <View style={[styles.legendDot, { backgroundColor: l.color }]} />
-                                  <Text style={styles.donutLegendReason} numberOfLines={1}>{l.reason}</Text>
-                                  <Text style={styles.donutLegendStat}>{l.parts} · {l.pct}%</Text>
-                                </View>
-                              ))}
-                            </ScrollCappedBody>
-                          </View>
-                        </View>
-                      )}
-                    </View>
-
-                    {/* 4. Downtime Analysis — horizontal bar, grouped by stop reason */}
-                    <View style={[styles.chartCard, { marginTop: 14 }]}>
-                      <Text style={styles.chartTitle}>Downtime Analysis</Text>
-                      <Text style={styles.chartSubtitle}>Minutes lost, grouped by stop reason</Text>
-
-                      {downtimeByReason.length === 0 ? (
-                        <Text style={styles.muted}>No stops recorded for this selection.</Text>
-                      ) : (
-                        <ScrollCappedBody naturalHeight={horizontalBarChartHeight(downtimeByReason.length)} cap={CHART_SCROLL_CAP}>
-                          <BarChart
-                            data={downtimeBarData}
-                            horizontal
-                            width={Dimensions.get('window').width - 100}
-                            height={horizontalBarChartHeight(downtimeByReason.length)}
-                            barWidth={HBAR_WIDTH}
-                            spacing={HBAR_SPACING}
-                            barBorderRadius={4}
-                            noOfSections={4}
-                            xAxisThickness={0}
-                            yAxisThickness={0}
-                            yAxisTextStyle={{ color: '#8A96A3', fontSize: 11 }}
-                            xAxisLabelTextStyle={{ color: '#8A96A3', fontSize: 10.5 }}
-                            rulesColor="#2C343C"
-                            rulesType="dashed"
-                            isAnimated
-                          />
-                        </ScrollCappedBody>
-                      )}
-                    </View>
-
-                    {/* 6. Rejection Analysis — vertical bar, grouped by part */}
-                    <View style={[styles.chartCard, { marginTop: 14 }]}>
-                      <Text style={styles.chartTitle}>Rejection Analysis</Text>
-                      <Text style={styles.chartSubtitle}>Rejections grouped by part</Text>
-
-                      {rejectionsByPart.length === 0 ? (
-                        <Text style={styles.muted}>No rejections recorded for this selection.</Text>
-                      ) : (
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                          <BarChart
-                            data={rejectionBarData}
-                            width={Math.max(Dimensions.get('window').width - 80, rejectionsByPart.length * 60)}
-                            height={VBAR_CHART_HEIGHT}
-                            barWidth={20}
-                            barBorderRadius={4}
-                            noOfSections={4}
-                            xAxisThickness={1}
-                            xAxisColor="#2C343C"
-                            yAxisThickness={0}
-                            yAxisTextStyle={{ color: '#8A96A3', fontSize: 10.5 }}
-                            xAxisLabelTextStyle={{ color: '#8A96A3', fontSize: 10.5 }}
-                            rulesColor="#2C343C"
-                            rulesType="dashed"
-                            isAnimated
-                          />
-                        </ScrollView>
-                      )}
-                    </View>
-
-                    {/* 7. Part-wise Production — horizontal bar, grouped by part */}
-                    <View style={[styles.chartCard, { marginTop: 14 }]}>
-                      <Text style={styles.chartTitle}>Part-wise Production</Text>
-                      <Text style={styles.chartSubtitle}>Produced quantity grouped by part</Text>
-
-                      {productionByPart.length === 0 ? (
-                        <Text style={styles.muted}>No production data for this selection.</Text>
-                      ) : productionByPart.length <= 2 ? (
-                        // 1–2 parts don't need a bar chart's worth of axes —
-                        // simple side-by-side stat cards read faster.
-                        <View style={styles.compactStatRow}>
-                          {productionByPart.map((p, i) => (
-                            <View key={p.part} style={[styles.compactStatCard, { borderLeftWidth: 3, borderLeftColor: LOSS_CHART_COLORS[i % LOSS_CHART_COLORS.length] }]}>
-                              <Text style={styles.compactStatValue}>{p.produced}</Text>
-                              <Text style={styles.compactStatLabel} numberOfLines={2}>{p.part}</Text>
-                            </View>
-                          ))}
-                        </View>
-                      ) : (
-                        <ScrollCappedBody naturalHeight={horizontalBarChartHeight(productionByPart.length)} cap={CHART_SCROLL_CAP}>
-                          <BarChart
-                            data={partProductionBarData}
-                            horizontal
-                            width={Dimensions.get('window').width - 100}
-                            height={horizontalBarChartHeight(productionByPart.length)}
-                            barWidth={HBAR_WIDTH}
-                            spacing={HBAR_SPACING}
-                            barBorderRadius={4}
-                            noOfSections={4}
-                            xAxisThickness={0}
-                            yAxisThickness={0}
-                            yAxisTextStyle={{ color: '#8A96A3', fontSize: 11 }}
-                            xAxisLabelTextStyle={{ color: '#8A96A3', fontSize: 10.5 }}
-                            rulesColor="#2C343C"
-                            rulesType="dashed"
-                            isAnimated
-                          />
-                        </ScrollCappedBody>
-                      )}
-                    </View>
-
-                    {/* 8. Operator Distribution — horizontal bar, produced qty per operator */}
-                    <View style={[styles.chartCard, { marginTop: 14 }]}>
-                      <Text style={styles.chartTitle}>Operator Distribution</Text>
-                      <Text style={styles.chartSubtitle}>Total produced by operator (bar) — slots worked listed alongside</Text>
-
-                      {operatorDistribution.length === 0 ? (
-                        <Text style={styles.muted}>No operator data for this selection.</Text>
-                      ) : operatorDistribution.length === 1 ? (
-                        // One operator doesn't need a bar+list combo — a
-                        // compact summary card reads faster.
-                        <View style={styles.compactOperatorCard}>
-                          <Text style={styles.compactOperatorName}>{operatorDistribution[0].name}</Text>
-                          <Text style={styles.compactOperatorValue}>{operatorDistribution[0].produced}</Text>
-                          <Text style={styles.compactOperatorLabel}>
-                            pcs produced · {operatorDistribution[0].slots} slot{operatorDistribution[0].slots === 1 ? '' : 's'} worked
-                          </Text>
-                        </View>
-                      ) : (
-                        <>
-                          <ScrollCappedBody naturalHeight={horizontalBarChartHeight(operatorDistribution.length)} cap={CHART_SCROLL_CAP}>
-                            <BarChart
-                              data={operatorBarData}
-                              horizontal
-                              width={Dimensions.get('window').width - 100}
-                              height={horizontalBarChartHeight(operatorDistribution.length)}
-                              barWidth={HBAR_WIDTH}
-                              spacing={HBAR_SPACING}
-                              barBorderRadius={4}
-                              noOfSections={4}
-                              xAxisThickness={0}
-                              yAxisThickness={0}
-                              yAxisTextStyle={{ color: '#8A96A3', fontSize: 11 }}
-                              xAxisLabelTextStyle={{ color: '#8A96A3', fontSize: 10.5 }}
-                              rulesColor="#2C343C"
-                              rulesType="dashed"
-                              isAnimated
-                            />
-                          </ScrollCappedBody>
-                          {/* Bar chart only carries one value per operator (Total
-                              Produced) — Slots Worked is shown here alongside it
-                              since gifted-charts' bars don't support a second
-                              metric per bar. */}
-                          <ScrollCappedBody naturalHeight={operatorDistribution.length * 30 + 20} cap={LIST_SCROLL_CAP}>
-                            <View style={styles.lineStatusList}>
-                              {operatorDistribution.map((o) => (
-                                <View key={o.name} style={styles.lineStatusRow}>
-                                  <View style={[styles.lineStatusDot, { backgroundColor: '#3E7CB1' }]} />
-                                  <Text style={styles.lineStatusName} numberOfLines={1}>{o.name}</Text>
-                                  <Text style={styles.lineStatusValue}>{o.produced} pcs · {o.slots} slot{o.slots === 1 ? '' : 's'}</Text>
-                                </View>
-                              ))}
-                            </View>
-                          </ScrollCappedBody>
-                        </>
-                      )}
-                    </View>
+                    <WebReportCharts
+                      lineTotals={lineTotals}
+                      productionTrend={productionTrend}
+                      otTrend={otTrend}
+                      lossByReason={lossByReason}
+                      downtimeByReason={downtimeByReason}
+                      rejectionsByPart={rejectionsByPart}
+                      productionByPart={productionByPart}
+                      operatorDistribution={operatorDistribution}
+                      formatMinutes={formatDowntimeMinutes}
+                    />
                   </View>
                 )}
 
