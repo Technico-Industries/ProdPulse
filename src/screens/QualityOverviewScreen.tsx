@@ -19,13 +19,13 @@
 // figures aren't part of it and aren't invented here.
 //
 // Every section below (division → line tree, defect donut, stage,
-// responsibility, part, plant/workshop, daily totals, recent entries) is
+// part, plant/workshop, daily totals, recent entries) is
 // aggregated in memory from that single result set. Expanding a division
 // never touches Firestore.
 //
 // ─── FIELDS (RecordRejectionScreen's schema, unchanged) ──────────────────────
 //   date, plant, workshop, division, lineId, lineName, partName, stage,
-//   rejectionQty, defect, responsibility, remarks, reportedBy.name, createdAt
+//   rejectionQty, defect, remarks, reportedBy.name, createdAt
 //
 // Division is stamped on the record itself. RecordRejectionScreen only asks
 // for (and stores) a division under the Assembly workshop, so other
@@ -74,7 +74,6 @@ interface RejectionRecord {
   stage: string | null;
   rejectionQty: number;
   defect: string | null;
-  responsibility: string | null;
   remarks: string | null;
   reportedByName: string | null;
   createdAtMs: number | null;
@@ -515,7 +514,6 @@ export default function QualityOverviewScreen() {
             stage: data.stage ?? null,
             rejectionQty: data.rejectionQty ?? 0,
             defect: data.defect ?? null,
-            responsibility: data.responsibility ?? null,
             remarks: data.remarks ?? null,
             reportedByName: data.submittedBy?.name ?? data.reportedBy?.name ?? null,
             createdAtMs: data.createdAt?.toMillis ? data.createdAt.toMillis() : null,
@@ -622,7 +620,6 @@ export default function QualityOverviewScreen() {
 
   // ── Remaining Quality Report breakdowns.
   const byStage = useMemo(() => aggregateQty(filtered, (r) => r.stage), [filtered]);
-  const byResponsibility = useMemo(() => aggregateQty(filtered, (r) => r.responsibility), [filtered]);
   const byPart = useMemo(() => aggregateQty(filtered, (r) => r.partName), [filtered]);
   const byPlant = useMemo(() => aggregateQty(filtered, (r) => r.plant), [filtered]);
   const byWorkshop = useMemo(() => aggregateQty(filtered, (r) => r.workshop), [filtered]);
@@ -907,7 +904,6 @@ export default function QualityOverviewScreen() {
               <Text style={styles.sectionLabel}>MORE FROM THE QUALITY REPORT</Text>
               <View style={styles.grid}>
                 <RankedCard title="BY REJECTION STAGE" rows={byStage} total={summary.totalQty} width={infoWidth} />
-                <RankedCard title="BY RESPONSIBILITY" rows={byResponsibility} total={summary.totalQty} width={infoWidth} />
                 <RankedCard title="TOP PARTS" rows={byPart} total={summary.totalQty} limit={5} width={infoWidth} />
                 {!plant && byPlant.length > 1 ? (
                   <RankedCard title="BY PLANT" rows={byPlant} total={summary.totalQty} width={infoWidth} />
@@ -938,7 +934,6 @@ export default function QualityOverviewScreen() {
                         {[
                           r.partName,
                           r.stage,
-                          r.responsibility,
                           isMultiDay && r.date ? prettyDate(r.date) : null,
                           r.reportedByName ? `by ${r.reportedByName}` : null,
                         ]
@@ -956,7 +951,7 @@ export default function QualityOverviewScreen() {
                 ))}
               </View>
               <Text style={styles.footnote}>
-                Line/part/stage/responsibility filters, the Pareto chart, every record and Excel export are in
+                Line/part/stage filters, the Pareto chart, every record and Excel export are in
                 Quality Analysis (menu ☰).
               </Text>
             </View>
