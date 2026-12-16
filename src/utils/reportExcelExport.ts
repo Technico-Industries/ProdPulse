@@ -95,6 +95,19 @@ export interface ExcelLineSummaryRow {
   operatorNames: string[];
 }
 
+// One line's totals over the whole report period (long-range reports).
+export interface ExcelLinePeriodRow {
+  lineId: string;
+  lineName: string;
+  plant: string | null;
+  workshop: string | null;
+  division: string | null;
+  totalProduction: number;
+  totalExpected: number;
+  rejections: number;
+  otHours: number;
+}
+
 // One row per already-loaded productionRecords doc — the raw material the
 // HOURLY REPORT / HOURLY - <line> sheets group into hour buckets. Deliberately
 // close to ExcelDetailRow's shape (same source, same screen-side mapping
@@ -472,6 +485,38 @@ function buildLineSummarySheet(rows: ExcelLineSummaryRow[]): XLSX.WorkSheet {
   setColumnNumFmt(ws, 10, 1, rows.length, '#,##0" min"'); // Downtime
   setColumnNumFmt(ws, 11, 1, rows.length, '0.#" h"'); // OT Hours
   setColumnNumFmt(ws, 12, 1, rows.length, '#,##0'); // Operator Count
+
+  return ws;
+}
+
+// ── LINE SUMMARY sheet, long-range reports ───────────────────────────────
+// One row per line for the whole period — no dates, shifts or hours.
+
+const LINE_PERIOD_HEADERS = [
+  'Line', 'Plant', 'Workshop', 'Division', 'Produced', 'Planned', 'Rejections', 'OT Hours',
+];
+
+function buildLinePeriodSheet(rows: ExcelLinePeriodRow[]): XLSX.WorkSheet {
+  const ws = XLSX.utils.aoa_to_sheet([
+    LINE_PERIOD_HEADERS,
+    ...rows.map((t) => [
+      safe(t.lineName), safe(t.plant), safe(t.workshop), safe(t.division),
+      num(t.totalProduction), num(t.totalExpected), num(t.rejections), num(t.otHours),
+    ]),
+  ]);
+  ws['!cols'] = [
+    { wch: 18 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 11 },
+  ];
+  ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: 0, c: LINE_PERIOD_HEADERS.length - 1 } }) };
+  ws['!views'] = [{ state: 'frozen', ySplit: 1, xSplit: 0, topLeftCell: 'A2', activePane: 'bottomLeft' }];
+  ws['!rows'] = [{ hpx: 22 }];
+
+  styleHeaderRow(ws, 0, LINE_PERIOD_HEADERS.length, STYLE.tableHeader);
+  styleDataRows(ws, 1, rows.length, LINE_PERIOD_HEADERS.length);
+  setColumnNumFmt(ws, 4, 1, rows.length, '#,##0'); // Produced
+  setColumnNumFmt(ws, 5, 1, rows.length, '#,##0'); // Planned
+  setColumnNumFmt(ws, 6, 1, rows.length, '#,##0'); // Rejections
+  setColumnNumFmt(ws, 7, 1, rows.length, '0.#" h"'); // OT Hours
 
   return ws;
 }
@@ -1068,18 +1113,25 @@ export async function exportReportToExcel(params: {
   // Optional — Bawal 1 Welding records only; the PART WISE - WELDING sheet
   // is added when there are any.
   partWiseRows?: ExcelPartWiseSourceRow[];
+  // Optional — long-range reports. When given, LINE SUMMARY holds one total
+  // per line, and the DETAILED RECORDS and HOURLY sheets are left out.
+  linePeriodRows?: ExcelLinePeriodRow[];
 }): Promise<void> {
-  const { filters, summary, detailRows, lineSummaryRows, hourlyRows = [], partWiseRows = [] } = params;
+  const { filters, summary, detailRows, lineSummaryRows, hourlyRows = [], partWiseRows = [], linePeriodRows } = params;
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, buildSummarySheet(filters, summary), 'SUMMARY');
-  XLSX.utils.book_append_sheet(wb, buildDetailedRecordsSheet(detailRows), 'DETAILED RECORDS');
-  XLSX.utils.book_append_sheet(wb, buildLineSummarySheet(lineSummaryRows), 'LINE SUMMARY');
+  if (linePeriodRows) {
+    XLSX.utils.book_append_sheet(wb, buildLinePeriodSheet(linePeriodRows), 'LINE SUMMARY');
+  } else {
+    XLSX.utils.book_append_sheet(wb, buildDetailedRecordsSheet(detailRows), 'DETAILED RECORDS');
+    XLSX.utils.book_append_sheet(wb, buildLineSummarySheet(lineSummaryRows), 'LINE SUMMARY');
+  }
   if (partWiseRows.length > 0) {
     XLSX.utils.book_append_sheet(wb, buildPartWiseSheet(filters, partWiseRows), 'PART WISE - WELDING');
   }
 
-  if (hourlyRows.length > 0) {
+  if (!linePeriodRows && hourlyRows.length > 0) {
     XLSX.utils.book_append_sheet(wb, buildHourlyReportSheet(filters, hourlyRows), 'HOURLY REPORT');
 
     // One sheet per line actually present in the filtered data — never

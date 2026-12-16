@@ -18,6 +18,9 @@
 //      records in the group and de-duplicated by name, since split slots and
 //      changeover segments repeat the same session roster on every record.
 //   3. A flat list of every matching slot record
+// For a range of LONG_RANGE_DAYS or more, 2 and 3 are replaced by one total
+// per line for the whole period (production / planned, rejections, OT hours),
+// on screen, in the shared text and in the Excel export.
 // "Share Summary" uses React Native's built-in Share API — no extra deps.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -59,7 +62,7 @@ const IS_WEB = Platform.OS === 'web';
 // npm install xlsx-js-style && npx expo install expo-file-system expo-sharing
 // (xlsx-js-style, not xlsx — the plain SheetJS Community build strips cell
 // styles on write, so it can't produce the styled report in reportExcelExport.ts)
-import { exportReportToExcel, ExcelDetailRow, ExcelLineSummaryRow, ExcelHourlySourceRow, ExcelPartWiseSourceRow } from '../utils/reportExcelExport';
+import { exportReportToExcel, ExcelDetailRow, ExcelLineSummaryRow, ExcelLinePeriodRow, ExcelHourlySourceRow, ExcelPartWiseSourceRow } from '../utils/reportExcelExport';
 import { isMultiPartWeldingLine } from '../utils/weldingMultiPart';
 import { otHoursByLineShift, otHoursTotal, workedOtHours } from '../utils/otHours';
 
@@ -160,6 +163,10 @@ type LineDayBreakdown = {
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const SHIFTS = ['All', 'A', 'B'] as const;
+
+// Reports covering this many days or more (both ends included) show only one
+// total per line instead of per-day cards and hourly / slot records.
+const LONG_RANGE_DAYS = 7;
 
 // ─── Dropdown picker (tap-a-box → select from list) ────────────────────────────
 // Matches the picker pattern used in RecordProductionScreen: each filter is a
@@ -286,6 +293,11 @@ function dateStrDaysAgo(days: number) {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
+// Days from `from` to `to`, both included. UTC so DST can't shift the count.
+function daysInRange(from: string, to: string) {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1;
+}
+
 function firstOfMonthStr() {
   const d = new Date();
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-01`;
@@ -350,6 +362,9 @@ export default function GenerateReportScreen() {
   const [hasGenerated, setHasGenerated] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [records, setRecords] = useState<ProductionRecord[]>([]);
+  // Whether the generated report covers LONG_RANGE_DAYS or more. Set on
+  // generate, so editing the date inputs afterwards doesn't switch the layout.
+  const [isLongRange, setIsLongRange] = useState(false);
   // Full stop intervals of the report's sessions (see the header note), as
   // loaded for the last generate, already through the same filters as
   // `records`. With a Part filter the full sources are left out: downtime
@@ -613,6 +628,7 @@ export default function GenerateReportScreen() {
       console.log(`[GenerateReport] 4 after filter — ${Date.now() - t0}ms — ${filtered.length} records after filters`);
 
       setRecords(filtered);
+      setIsLongRange(daysInRange(fromDate, toDate) >= LONG_RANGE_DAYS);
       setHasGenerated(true);
 
       // ── Timing point 5: after setRecords/setHasGenerated enqueued
@@ -906,6 +922,42 @@ export default function GenerateReportScreen() {
       .sort((a, b) => (a.lineName + a.dateLabel).localeCompare(b.lineName + b.dateLabel));
   }, [records, downtimeIntervals, downtimeSources, allLines]);
 
+  // ── Long-range report: one total per line for the whole period ─────────
+  // Re-aggregates byLine by lineId, so OT stays counted once per line + date
+  // + shift. Groups holding only downtime (no saved slot) are left out since
+  // downtime isn't part of these totals.
+  const linePeriodTotals = useMemo<ExcelLinePeriodRow[]>(() => {
+    const locationById = new Map<string, { plant?: string | null; workshop?: string | null; division?: string | null }>();
+    records.forEach((r) => { if (!locationById.has(r.lineId ?? 'unknown')) locationById.set(r.lineId ?? 'unknown', r); });
+    const map = new Map<string, ExcelLinePeriodRow>();
+    byLine.forEach((b) => {
+      if (b.records === 0) return;
+      let t = map.get(b.lineId);
+      if (!t) {
+        const loc = locationById.get(b.lineId);
+        t = {
+          lineId: b.lineId,
+          lineName: b.lineName,
+          plant: loc?.plant ?? null,
+          workshop: loc?.workshop ?? null,
+          division: loc?.division ?? null,
+          totalProduction: 0,
+          totalExpected: 0,
+          rejections: 0,
+          otHours: 0,
+        };
+        map.set(b.lineId, t);
+      }
+      t.totalProduction += b.totalProduction;
+      t.totalExpected += b.totalExpected;
+      t.rejections += b.rejections;
+      t.otHours += b.otHours;
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      a.lineName.localeCompare(b.lineName, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [byLine, records]);
+
   // ── Chart data: Production vs Planned, one pair per line ───────────────
   // Collapses byLine (which is grouped by line + date + shift) down to a
   // single produced/planned total per line, across every date/shift the
@@ -1064,12 +1116,14 @@ export default function GenerateReportScreen() {
       `OT Hours: ${summary.otHours} h`,
       `Slots recorded: ${summary.count}`,
       '',
-      ...byLine.map((b) => {
+      ...(isLongRange ? linePeriodTotals.map((t) =>
+        `${t.lineName}: ${t.totalProduction}/${t.totalExpected} produced, ${t.rejections} rejections, OT ${t.otHours} h`
+      ) : byLine.map((b) => {
         const base = `${b.lineName} (${b.dateLabel}): ${b.totalProduction}/${b.totalExpected} produced, ${b.rejections} rejections`;
         return b.operatorCount > 0
           ? `${base}\n  Operators (${b.operatorCount}): ${b.operatorNames.join(', ')}`
           : base;
-      }),
+      })),
     ].filter((l): l is string => l != null);
 
     try {
@@ -1188,6 +1242,7 @@ export default function GenerateReportScreen() {
         lineSummaryRows,
         hourlyRows,
         partWiseRows,
+        linePeriodRows: isLongRange ? linePeriodTotals : undefined,
       });
 
       Alert.alert(
@@ -1552,7 +1607,25 @@ export default function GenerateReportScreen() {
                 )}
 
                 <Text style={[styles.sectionLabel, { marginTop: 18 }]}>BY LINE</Text>
-                {byLine.map((b) => {
+                {isLongRange && linePeriodTotals.map((t) => (
+                  <View key={t.lineId} style={styles.lineCard}>
+                    <View style={styles.lineCardTopRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.lineCardTitle}>{t.lineName}</Text>
+                        <Text style={styles.lineCardMeta}>
+                          {[t.plant, t.workshop, t.division].filter(Boolean).join(' · ') || '—'}
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                        {/* Produced / Planned over the whole period */}
+                        <Text style={styles.lineCardStat}>{t.totalProduction} / {t.totalExpected}</Text>
+                        <Text style={styles.lineCardReject}>{t.rejections} rejected</Text>
+                        <Text style={styles.lineCardMeta}>OT {t.otHours} h</Text>
+                      </View>
+                    </View>
+                  </View>
+                ))}
+                {!isLongRange && byLine.map((b) => {
                   const eff = b.totalExpected > 0
                     ? Math.round((b.totalProduction / b.totalExpected) * 1000) / 10
                     : 0;

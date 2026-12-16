@@ -3,7 +3,7 @@
  *
  * Web-only: GenerateReportScreen renders this only when Platform.OS === 'web'.
  * Built from plain react-native(-web) Views plus react-native-svg for the
- * trend line, so every axis, label and value is laid out explicitly instead
+ * trend line (its pieces are shared with WebQualityCharts), so every axis, label and value is laid out explicitly instead
  * of relying on a chart library's auto-layout.
  *
  * Design rules followed throughout:
@@ -19,7 +19,7 @@ import { LayoutChangeEvent, Pressable, ScrollView, StyleSheet, Text, View } from
 import Svg, { Circle, Line, Path, Defs, LinearGradient, Stop, Text as SvgText } from 'react-native-svg';
 
 // ─── Palette (dark surface) ─────────────────────────────────────────────────
-const C = {
+export const C = {
   surface: '#1D2329',
   surfaceRaised: '#232A31',
   border: '#2C343C',
@@ -39,6 +39,10 @@ const C = {
   serious: '#E07B39',
   critical: '#E05252',
 };
+
+// SVG text doesn't get react-native-web's font, so it is named explicitly
+// (same stack as <Text>); otherwise browsers fall back to a serif face.
+export const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 
 // ─── Number helpers ─────────────────────────────────────────────────────────
 const nf = new Intl.NumberFormat('en-IN');
@@ -65,7 +69,7 @@ function niceTicks(max: number, target = 5): number[] {
   return ticks;
 }
 
-function useWidth(initial = 0) {
+export function useWidth(initial = 0) {
   const [w, setW] = useState(initial);
   const onLayout = (e: LayoutChangeEvent) => {
     const nw = Math.round(e.nativeEvent.layout.width);
@@ -75,7 +79,7 @@ function useWidth(initial = 0) {
 }
 
 // ─── Card shell ─────────────────────────────────────────────────────────────
-function ChartCard({
+export function ChartCard({
   title,
   subtitle,
   headline,
@@ -112,7 +116,7 @@ function ChartCard({
   );
 }
 
-function LegendItem({ color, label, kind = 'square' }: { color: string; label: string; kind?: 'square' | 'line' | 'dash' }) {
+export function LegendItem({ color, label, kind = 'square' }: { color: string; label: string; kind?: 'square' | 'line' | 'dash' }) {
   return (
     <View style={s.legendItem}>
       {kind === 'square' && <View style={[s.legendSwatch, { backgroundColor: color }]} />}
@@ -123,7 +127,7 @@ function LegendItem({ color, label, kind = 'square' }: { color: string; label: s
   );
 }
 
-function Empty({ text }: { text: string }) {
+export function Empty({ text }: { text: string }) {
   return (
     <View style={s.empty}>
       <Text style={s.emptyText}>{text}</Text>
@@ -151,7 +155,7 @@ export type BarRow = {
 const ROW_H = 34;
 const MAX_VISIBLE_ROWS = 12;
 
-function HBarChart({
+export function HBarChart({
   rows,
   color,
   axisLabel,
@@ -268,12 +272,17 @@ function HBarChart({
         body
       )}
       <Text style={[s.axisTitle, { marginLeft: labelW + gap + 8 }]}>{axisLabel} →</Text>
+      {rows.length > MAX_VISIBLE_ROWS && (
+        <Text style={[s.moreRows, { marginLeft: labelW + gap + 8 }]}>
+          Showing {MAX_VISIBLE_ROWS} of {rows.length} · scroll the bars to see the rest
+        </Text>
+      )}
     </View>
   );
 }
 
 // ─── Trend line chart ───────────────────────────────────────────────────────
-function formatDay(iso: string) {
+export function formatDay(iso: string) {
   const d = new Date(`${iso}T00:00:00`);
   if (isNaN(d.getTime())) return iso;
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
@@ -281,7 +290,7 @@ function formatDay(iso: string) {
 
 type TrendPoint = { date: string; value: number; detail?: string };
 
-function TrendChart({
+export function TrendChart({
   points,
   color,
   gradientId,
@@ -319,6 +328,10 @@ function TrendChart({
   // thin x labels so they never collide (~64px per label)
   const every = Math.max(1, Math.ceil(points.length / Math.max(1, Math.floor(plotW / 64))));
   const peakIdx = points.reduce((best, p, i) => (p.value > points[best].value ? i : best), 0);
+  const last = points.length - 1;
+  // long ranges: dots would merge into a thick band, so only the line is drawn
+  const showDots = points.length === 1 || plotW / last >= 12;
+  const peakAnchor = points.length > 1 && peakIdx === 0 ? 'start' : points.length > 1 && peakIdx === last ? 'end' : 'middle';
   const colW = points.length > 1 ? plotW / (points.length - 1) : plotW;
 
   return (
@@ -335,22 +348,19 @@ function TrendChart({
             {ticks.map((t, i) => (
               <React.Fragment key={i}>
                 <Line x1={pad.left} x2={pad.left + plotW} y1={y(t)} y2={y(t)} stroke={i === 0 ? C.axis : C.grid} strokeWidth={1} />
-                <SvgText x={pad.left - 8} y={y(t) + 4} fill={C.textMuted} fontSize={11} textAnchor="end">
+                <SvgText fontFamily={FONT} x={pad.left - 8} y={y(t) + 4} fill={C.textMuted} fontSize={11} textAnchor="end">
                   {compact(t)}
                 </SvgText>
               </React.Fragment>
             ))}
             {/* average reference */}
             <Line x1={pad.left} x2={pad.left + plotW} y1={y(avg)} y2={y(avg)} stroke={C.textMuted} strokeDasharray="4 4" strokeWidth={1} />
-            <SvgText x={pad.left + plotW} y={y(avg) - 6} fill={C.textSecondary} fontSize={11} textAnchor="end">
-              {`Avg ${format(avg)}`}
-            </SvgText>
             <Path d={area} fill={`url(#${gradientId})`} />
             <Path d={line} stroke={color} strokeWidth={2} fill="none" strokeLinejoin="round" strokeLinecap="round" />
             {hover != null && (
               <Line x1={x(hover)} x2={x(hover)} y1={pad.top} y2={pad.top + plotH} stroke={C.textMuted} strokeWidth={1} />
             )}
-            {points.map((p, i) => (
+            {points.map((p, i) => (showDots || hover === i || i === peakIdx) && (
               <Circle
                 key={p.date}
                 cx={x(i)}
@@ -361,20 +371,27 @@ function TrendChart({
                 strokeWidth={2}
               />
             ))}
+            {/* surface-coloured outline keeps the label readable over the line */}
+            <SvgText fontFamily={FONT} x={pad.left + plotW} y={y(avg) - 6} stroke={C.surface} strokeWidth={4} fill={C.surface} fontSize={11} fontWeight="600" textAnchor="end">
+              {`Avg ${format(avg)}`}
+            </SvgText>
+            <SvgText fontFamily={FONT} x={pad.left + plotW} y={y(avg) - 6} fill={C.text} fontSize={11} fontWeight="600" textAnchor="end">
+              {`Avg ${format(avg)}`}
+            </SvgText>
             {/* direct label on the peak only */}
             {hover == null && (
-              <SvgText x={x(peakIdx)} y={y(points[peakIdx].value) - 10} fill={C.text} fontSize={11} fontWeight="700" textAnchor="middle">
+              <SvgText fontFamily={FONT} x={x(peakIdx)} y={y(points[peakIdx].value) - 10} fill={C.text} fontSize={11} fontWeight="700" textAnchor={peakAnchor}>
                 {`Peak ${format(points[peakIdx].value)}`}
               </SvgText>
             )}
             {points.map((p, i) =>
-              i % every === 0 || i === points.length - 1 ? (
-                <SvgText key={`x${i}`} x={x(i)} y={H - pad.bottom + 18} fill={C.textMuted} fontSize={11} textAnchor="middle">
+              i === last || (i % every === 0 && last - i >= every) ? (
+                <SvgText fontFamily={FONT} key={`x${i}`} x={x(i)} y={H - pad.bottom + 18} fill={C.textMuted} fontSize={11} textAnchor="middle">
                   {formatDay(p.date)}
                 </SvgText>
               ) : null
             )}
-            <SvgText x={14} y={pad.top + plotH / 2} fill={C.textMuted} fontSize={11} textAnchor="middle" rotation={-90} origin={`14,${pad.top + plotH / 2}`}>
+            <SvgText fontFamily={FONT} x={14} y={pad.top + plotH / 2} fill={C.textMuted} fontSize={11} textAnchor="middle" rotation={-90} origin={`14,${pad.top + plotH / 2}`}>
               {axisTitle}
             </SvgText>
           </Svg>
@@ -702,7 +719,7 @@ export default function WebReportCharts(p: WebReportChartsProps) {
 }
 
 // ─── Styles ─────────────────────────────────────────────────────────────────
-const s = StyleSheet.create({
+export const s = StyleSheet.create({
   grid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -7 },
   full: { width: '100%', paddingHorizontal: 7, marginBottom: 14 },
   half: { width: '50%', paddingHorizontal: 7, marginBottom: 14 },
@@ -734,6 +751,8 @@ const s = StyleSheet.create({
   tickLast: { transform: [{ translateX: '-100%' as any }] },
   refLabel: { position: 'absolute', top: -12, color: C.text, fontSize: 10.5, fontWeight: '700', transform: [{ translateX: '-50%' as any }] },
   axisTitle: { color: C.textMuted, fontSize: 11, marginTop: 6, fontWeight: '600' },
+
+  moreRows: { color: C.textSecondary, fontSize: 11.5, marginTop: 4 },
 
   barRow: { flexDirection: 'row', alignItems: 'center', height: ROW_H, paddingHorizontal: 8, borderRadius: 6 },
   barRowActive: { backgroundColor: C.surfaceRaised },

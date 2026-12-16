@@ -16,7 +16,6 @@ export interface QualityExcelRecord {
   stage: string | null;
   rejectionQty: number;
   defect: string | null;
-  responsibility: string | null;
   remarks: string | null;
   reportedByName: string | null;
   createdAtMs: number | null;
@@ -39,7 +38,6 @@ export interface QualityExcelFilters {
   line: string | null;
   part: string | null;
   stage: string | null;
-  responsibility: string | null;
 }
 
 type CellValue = string | number;
@@ -196,7 +194,6 @@ export async function exportQualityToExcel(params: {
     ['Line', safe(filters.line)],
     ['Part', safe(filters.part)],
     ['Rejection Stage', safe(filters.stage)],
-    ['Responsibility', safe(filters.responsibility)],
     ['Total Records', records.length],
     ['Total Rejection Qty', totalRejectionQty],
     ['Unique Defects', uniqueDefects],
@@ -214,7 +211,6 @@ export async function exportQualityToExcel(params: {
     safe(record.stage),
     safe(record.defect),
     record.rejectionQty || 0,
-    safe(record.responsibility),
     safe(record.remarks),
     safe(record.reportedByName),
     formatCreatedAt(record.createdAtMs),
@@ -229,8 +225,6 @@ export async function exportQualityToExcel(params: {
   const lineRows = summarize(records, (record) => record.lineName).map((row) => [row.label, row.rejectionQty, row.recordCount]);
   const partRows = summarize(records, (record) => record.partName).map((row) => [row.label, row.rejectionQty, row.recordCount]);
   const stageRows = summarize(records, (record) => record.stage).map((row) => [row.label, row.rejectionQty, row.recordCount]);
-  const responsibilityRows = summarize(records, (record) => record.responsibility)
-    .map((row) => [row.label, row.rejectionQty, row.recordCount]);
   const dateRange = `${filters.fromDate || '—'} to ${filters.toDate || '—'}`;
 
   const workbook = XLSX.utils.book_new();
@@ -244,9 +238,9 @@ export async function exportQualityToExcel(params: {
     buildTableSheet(
       'DETAILED REJECTION RECORDS',
       dateRange,
-      ['Date', 'Shift', 'Plant', 'Workshop', 'Division', 'Line', 'Part', 'Stage', 'Defect', 'Rejection Qty', 'Responsibility', 'Remarks', 'Reported By', 'Created At'],
+      ['Date', 'Shift', 'Plant', 'Workshop', 'Division', 'Line', 'Part', 'Stage', 'Defect', 'Rejection Qty', 'Remarks', 'Reported By', 'Created At'],
       detailRows,
-      [14, 10, 16, 18, 16, 18, 22, 14, 22, 15, 18, 40, 24, 26],
+      [14, 10, 16, 18, 16, 18, 22, 14, 22, 15, 40, 24, 26],
       { 9: '#,##0' },
     ),
     'DETAILED RECORDS',
@@ -323,7 +317,6 @@ export async function exportQualityToExcel(params: {
     ['LINE ANALYSIS', 'LINE ANALYSIS', lineRows],
     ['PART ANALYSIS', 'PART ANALYSIS', partRows],
     ['STAGE ANALYSIS', 'STAGE ANALYSIS', stageRows],
-    ['RESPONSIBILITY ANALYSIS', 'RESPONSIBILITY ANALYSIS', responsibilityRows],
   ];
   analyses.forEach(([title, sheetName, rows]) => {
     XLSX.utils.book_append_sheet(

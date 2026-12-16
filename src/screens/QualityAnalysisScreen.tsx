@@ -39,6 +39,7 @@ import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { PLANTS, WORKSHOPS, divisionFilterOptions, divisionsForWorkshop, workshopHasDivisions } from '../constants/lineOptions';
 import { BarChart, LineChart, PieChart } from 'react-native-gifted-charts';
+import WebQualityCharts from '../components/reportCharts/WebQualityCharts';
 import { exportQualityToExcel } from '../utils/qualityExcelExport';
 import { fetchProductionRecordsForDateRange } from '../services/productionRecordQueries';
 import { buildDivisionQuality, DivisionQuality, DQProductionRecord } from '../utils/divisionQuality';
@@ -60,8 +61,6 @@ type RejectionStage = (typeof REJECTION_STAGES)[number];
 
 const SHIFTS = ['A', 'B'] as const;
 
-const RESPONSIBILITIES = ['Stamping', 'Plating', 'Assy', 'Welding', 'BOP', 'Bolt Sticking'] as const;
-
 // A productionRecords slot doc, reduced to what the division breakdown needs.
 interface ProductionSlot extends DQProductionRecord {
   shift: string | null;
@@ -80,7 +79,6 @@ interface RejectionRecord {
   stage: RejectionStage | null;
   rejectionQty: number;
   defect: string | null;
-  responsibility: string | null;
   remarks: string | null;
   reportedByName: string | null;
   createdAtMs: number | null;
@@ -473,7 +471,6 @@ export default function QualityAnalysisScreen() {
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [selectedPart, setSelectedPart] = useState<string | null>(null);
   const [stage, setStage] = useState<RejectionStage | null>(null);
-  const [responsibility, setResponsibility] = useState<string | null>(null);
 
   // ── Lines (for the Line/Part pickers) — same productionLines collection
   // and field-fallback shape RecordRejectionScreen reads, loaded once and
@@ -551,6 +548,9 @@ export default function QualityAnalysisScreen() {
   const [exportingExcel, setExportingExcel] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
+  // The period the loaded records cover — the date inputs can be edited
+  // afterwards without a new search.
+  const [searchedRange, setSearchedRange] = useState({ from: fromDate, to: toDate });
   // Production slots for the division breakdown. A failure here only
   // affects that section; the rejection records still show.
   const [productionSlots, setProductionSlots] = useState<ProductionSlot[]>([]);
@@ -596,7 +596,6 @@ export default function QualityAnalysisScreen() {
           stage: data.stage ?? null,
           rejectionQty: data.rejectionQty ?? 0,
           defect: data.defect ?? null,
-          responsibility: data.responsibility ?? null,
           remarks: data.remarks ?? null,
           reportedByName: data.submittedBy?.name ?? data.reportedBy?.name ?? null,
           createdAtMs: data.createdAt?.toMillis ? data.createdAt.toMillis() : null,
@@ -605,6 +604,8 @@ export default function QualityAnalysisScreen() {
 
       console.log('[QualityAnalysis] fetched', all.length, 'rejection records for', fromDate, 'to', toDate);
       setRecords(all);
+      // Days that haven't happened yet aren't zero-rejection days.
+      setSearchedRange({ from: fromDate, to: toDate > todayStr() && fromDate <= todayStr() ? todayStr() : toDate });
       if (prodResult.docs) {
         setProductionSlots(
           prodResult.docs.map((d) => {
@@ -661,7 +662,6 @@ export default function QualityAnalysisScreen() {
           line: selectedLineId ? allLines.find((line) => line.id === selectedLineId)?.lineName ?? selectedLineId : null,
           part: selectedPart,
           stage,
-          responsibility,
         },
         divisions: productionError ? undefined : divisionQuality,
       });
@@ -688,13 +688,12 @@ export default function QualityAnalysisScreen() {
       if (selectedLineId && r.lineId !== selectedLineId) return false;
       if (selectedPart && !sameStr(r.partName, selectedPart)) return false;
       if (stage && r.stage !== stage) return false;
-      if (responsibility && !sameStr(r.responsibility, responsibility)) return false;
       return true;
     });
-  }, [records, lineById, shift, plant, workshop, division, selectedLineId, selectedPart, stage, responsibility]);
+  }, [records, lineById, shift, plant, workshop, division, selectedLineId, selectedPart, stage]);
 
-  // Production slots under the same filters. Stage / Responsibility exist
-  // only on rejection records, so they narrow the logged defects alone.
+  // Production slots under the same filters. Stage exists
+  // only on rejection records, so it narrows the logged defects alone.
   const filteredSlots = useMemo(() => {
     return productionSlots
       .map((r) => resolveFromLine(r, r.lineId ? lineById.get(r.lineId) : undefined))
@@ -760,7 +759,6 @@ export default function QualityAnalysisScreen() {
   const byLine = useMemo(() => aggregateQty(filteredRecords, (r) => r.lineName), [filteredRecords]);
   const byPart = useMemo(() => aggregateQty(filteredRecords, (r) => r.partName), [filteredRecords]);
   const byStage = useMemo(() => aggregateQty(filteredRecords, (r) => r.stage), [filteredRecords]);
-  const byResponsibility = useMemo(() => aggregateQty(filteredRecords, (r) => r.responsibility), [filteredRecords]);
 
   // Top Defects — capped to the top 10 so the horizontal-bar list and the
   // donut both stay readable even with dozens of distinct defect codes.
@@ -918,20 +916,6 @@ export default function QualityAnalysisScreen() {
           </View>
         </View>
 
-        <View style={styles.field}>
-          <Text style={styles.fieldLabel}>RESPONSIBILITY</Text>
-          <View style={styles.chipsRow}>
-            {RESPONSIBILITIES.map((r) => {
-              const selected = responsibility === r;
-              return (
-                <Pressable key={r} onPress={() => setResponsibility(selected ? null : r)} style={[styles.chip, selected && styles.chipSelected]}>
-                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{r}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
         {loadError && <Text style={[styles.errorText, { marginBottom: 12 }]}>{loadError}</Text>}
 
         <Pressable
@@ -979,6 +963,20 @@ export default function QualityAnalysisScreen() {
               <Ionicons name="stats-chart-outline" size={26} color="#5C6670" />
               <Text style={styles.emptyText}>No rejection records match these filters.</Text>
             </View>
+          ) : Platform.OS === 'web' ? (
+            <WebQualityCharts
+              summary={summary}
+              trend={trendByDate}
+              fromDate={searchedRange.from}
+              toDate={searchedRange.to}
+              defects={byDefectAll}
+              byPlant={byPlant}
+              byWorkshop={byWorkshop}
+              byDivision={byDivision}
+              byStage={byStage}
+              byLine={byLine}
+              byPart={byPart}
+            />
           ) : (
             <>
               {/* Summary cards */}
@@ -1037,7 +1035,6 @@ export default function QualityAnalysisScreen() {
                 { title: 'Rejections by Workshop', data: byWorkshop },
                 { title: 'Rejections by Division', data: byDivision },
                 { title: 'Rejections by Stage', data: byStage },
-                { title: 'Rejections by Responsibility', data: byResponsibility },
               ] as const).map(({ title, data }) => (
                 <ChartCard key={title} title={title} hasData={data.length > 0}>
                   <BarChart
@@ -1161,9 +1158,9 @@ export default function QualityAnalysisScreen() {
             <Text style={[styles.sectionLabel, { marginTop: 22 }]}>
               DIVISION-WISE QUALITY ({divisionQuality.length})
             </Text>
-            {(!!stage || !!responsibility) && (
+            {!!stage && (
               <Text style={[styles.muted, { marginBottom: 8 }]}>
-                Stage / Responsibility filters narrow the logged defects only; production figures cover every slot.
+                The Stage filter narrows the logged defects only; production figures cover every slot.
               </Text>
             )}
             {productionError ? (
