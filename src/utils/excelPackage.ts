@@ -174,6 +174,9 @@ export function writeWorkbook(
   wb.SheetNames.forEach((name, i) => {
     const path = `xl/worksheets/sheet${i + 1}.xml`;
     let xml = strFromU8(files[path]);
+    // Empty-string cells become truly blank (keeping their style), so a long
+    // heading can run over them instead of being cut at its own cell.
+    xml = xml.replace(/<c r="([A-Z]+\d+)" s="(\d+)" t="str"><v><\/v><\/c>/g, '<c r="$1" s="$2"/>');
     const view = views[name];
     if (view) xml = xml.replace(/<sheetViews>[\s\S]*?<\/sheetViews>/, () => sheetViewXml(view));
 

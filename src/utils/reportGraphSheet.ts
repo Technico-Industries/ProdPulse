@@ -86,7 +86,7 @@ export function buildGraphSheet(
   const merges: XLSX.Range[] = [];
   const charts: SheetChart[] = [];
   const width = CHART_COL + CHART_COLS;
-  const headerRows = writeBanner(ws, merges, width, 'GRAPHICAL ANALYSIS', subtitle);
+  const headerRows = writeBanner(ws, width, 'GRAPHICAL ANALYSIS', subtitle);
   let r = headerRows + 1;
 
   const addSection = (s: Section) => {

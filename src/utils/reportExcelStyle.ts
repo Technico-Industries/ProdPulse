@@ -158,13 +158,14 @@ export function setColumnNumFmt(ws: XLSX.WorkSheet, col: number, startRow: numbe
 export const COMPANY_NAME = 'Technico Industries Limited';
 
 // The top of every sheet: company name, sheet title, then dates / filters.
-// Left-aligned so it stays in view beside the frozen columns on wide sheets.
+// Left-aligned so it stays in view beside the frozen columns, and not merged:
+// a merge across the edge of the frozen columns breaks scrolling and selecting
+// (Google Sheets won't freeze at all). The text just runs over the blank cells.
 // Returns the number of rows written — always inside the frozen rows.
-export function writeBanner(ws: XLSX.WorkSheet, merges: XLSX.Range[], width: number, title: string, subtitle: string): number {
+export function writeBanner(ws: XLSX.WorkSheet, width: number, title: string, subtitle: string): number {
   const lines: [string, any][] = [[COMPANY_NAME, STYLE.company], [title, STYLE.title], [subtitle, STYLE.subtitle]];
   lines.forEach(([text, style], r) => {
     for (let c = 0; c < width; c++) setCell(ws, r, c, c === 0 ? text : '', style);
-    merges.push({ s: { r, c: 0 }, e: { r, c: width - 1 } });
   });
   ws['!rows'] = [{ hpx: 46 }, { hpx: 26 }, { hpx: 20 }];
   return lines.length;

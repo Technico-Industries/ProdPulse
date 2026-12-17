@@ -2,7 +2,8 @@
 //
 // Builds the Generate Report workbook: SUMMARY / GRAPHICAL ANALYSIS /
 // DETAILED RECORDS / LINE SUMMARY / PART WISE - WELDING / HOURLY REPORT /
-// HOURLY - <line> per line. It only formats data the screen already has and
+// HOURLY - <line> per line. Long-range reports have one sheet per date
+// instead of the detailed and hourly ones. It only formats data the screen already has and
 // never queries Firestore. Pure (no react-native import) so it can be checked
 // from node — npm run test:report-workbook. Saving and sharing the file is
 // reportExcelExport.ts.
@@ -87,17 +88,28 @@ export interface ExcelLineSummaryRow {
   operatorNames: string[];
 }
 
-// One line's totals over the whole report period (long-range reports).
-export interface ExcelLinePeriodRow {
+// One line on one production date, all its shifts together.
+export interface ExcelLineDayRow {
+  date: string;
+  shifts: string[];
+  totalProduction: number;
+  totalExpected: number;
+  lossParts: number;
+  lossTimeMinutes: number;
+  rejections: number;
+  downtimeMinutes: number;
+  otHours: number;
+}
+
+// One line over the whole report period (long-range reports): its totals and
+// the days they are made of, oldest first.
+export interface ExcelLinePeriodRow extends Omit<ExcelLineDayRow, 'date' | 'shifts'> {
   lineId: string;
   lineName: string;
   plant: string | null;
   workshop: string | null;
   division: string | null;
-  totalProduction: number;
-  totalExpected: number;
-  rejections: number;
-  otHours: number;
+  days: ExcelLineDayRow[];
 }
 
 // One row per already-loaded productionRecords doc — the raw material the
@@ -180,7 +192,9 @@ function filterText(filters: ExcelFilters): string {
     ['Line', filters.lineName], ['Part/Model', filters.partFilter], ['Shift', filters.shiftFilter],
   ];
   return [
-    `${formatDateLabel(filters.fromDate)} to ${formatDateLabel(filters.toDate)}`,
+    filters.fromDate === filters.toDate
+      ? formatDateLabel(filters.fromDate)
+      : `${formatDateLabel(filters.fromDate)} to ${formatDateLabel(filters.toDate)}`,
     ...picked.filter(([, v]) => !!v).map(([k, v]) => `${k}: ${v}`),
   ].join('  ·  ');
 }
@@ -197,12 +211,14 @@ function buildTableSheet(opts: {
   columns: Column[];
   rows: (string | number)[][];
   freezeCols: number;
+  // Written above the header row, so it stays visible while scrolling.
   totals?: (string | number)[];
+  // Indexes into `rows` to highlight as subtotals.
+  subtotalRows?: Set<number>;
 }): BuiltSheet {
-  const { title, subtitle, columns, rows, freezeCols, totals } = opts;
+  const { title, subtitle, columns, rows, freezeCols, totals, subtotalRows } = opts;
   const ws: XLSX.WorkSheet = {};
-  const merges: XLSX.Range[] = [];
-  let r = writeBanner(ws, merges, columns.length, title, subtitle);
+  let r = writeBanner(ws, columns.length, title, subtitle);
   const heights = [...(ws['!rows'] ?? [])];
 
   if (totals) {
@@ -214,13 +230,12 @@ function buildTableSheet(opts: {
   columns.forEach((col, c) => setCell(ws, headerRow, c, col.header, STYLE.tableHeader));
   heights[headerRow] = { hpx: 24 };
   rows.forEach((row, i) => {
-    const style = dataCellStyle(i % 2 === 1);
+    const style = subtotalRows?.has(i) ? STYLE.totalRow : dataCellStyle(i % 2 === 1);
     row.forEach((v, c) => setCell(ws, headerRow + 1 + i, c, v, style, columns[c].fmt));
   });
 
   const header = { s: { r: headerRow, c: 0 }, e: { r: headerRow, c: columns.length - 1 } };
   ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: headerRow + rows.length, c: columns.length - 1 } });
-  ws['!merges'] = merges;
   // `wch` is the minimum; long names widen their column, less so for the
   // frozen ones, which must leave room for the scrolling part.
   ws['!cols'] = columns.map(({ wch }, c) => {
@@ -242,9 +257,8 @@ const efficiencyPct = (produced: number, planned: number) => (planned > 0 ? Math
 
 function buildSummarySheet(filters: ExcelFilters, summary: ExcelSummary): BuiltSheet {
   const ws: XLSX.WorkSheet = {};
-  const merges: XLSX.Range[] = [];
   const bannerRows = writeBanner(
-    ws, merges, 4, 'PRODUCTION REPORT',
+    ws, 4, 'PRODUCTION REPORT',
     `${formatDateLabel(filters.fromDate)} to ${formatDateLabel(filters.toDate)}`
   );
   let r = bannerRows + 1;
@@ -269,11 +283,10 @@ function buildSummarySheet(filters: ExcelFilters, summary: ExcelSummary): BuiltS
   }
   r += 2; // spacing before summary section
 
-  // PRODUCTION SUMMARY — section heading merged across the table width,
+  // PRODUCTION SUMMARY — section heading across the table width,
   // then a bold Metric | Value header and the KPI rows.
-  setCell(ws, r, 0, 'PRODUCTION SUMMARY', STYLE.sectionHeading);
+  setCell(ws, r, 0, 'PRODUCTION SUMMARY', { ...STYLE.sectionHeading, alignment: { horizontal: 'left', vertical: 'center', indent: 1 } });
   setCell(ws, r, 1, '', STYLE.sectionHeading);
-  merges.push({ s: { r, c: 0 }, e: { r, c: 1 } });
   r++;
 
   setCell(ws, r, 0, 'Metric', STYLE.tableHeader);
@@ -297,7 +310,6 @@ function buildSummarySheet(filters: ExcelFilters, summary: ExcelSummary): BuiltS
     r++;
   });
   ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: r - 1, c: 3 } });
-  ws['!merges'] = merges;
   ws['!cols'] = [{ wch: 20 }, { wch: 26 }, { wch: 18 }, { wch: 24 }];
   return { ws, view: { freezeRows: bannerRows, freezeCols: 1 } };
 }
@@ -348,24 +360,70 @@ function buildLineSummarySheet(filters: ExcelFilters, rows: ExcelLineSummaryRow[
   });
 }
 
-// Long-range reports: one row per line for the whole period — no dates,
-// shifts or hours.
-function buildLinePeriodSheet(filters: ExcelFilters, rows: ExcelLinePeriodRow[]): BuiltSheet {
+type LineTotals = Omit<ExcelLineDayRow, 'date' | 'shifts'>;
+
+const LINE_TOTAL_COLUMNS: Column[] = [
+  { header: 'Plant', wch: 10 }, { header: 'Workshop', wch: 13 }, { header: 'Division', wch: 11 },
+  { header: 'Produced', wch: 12, fmt: INT }, { header: 'Planned', wch: 12, fmt: INT }, { header: 'Efficiency', wch: 12, fmt: PCT },
+  { header: 'Loss Parts', wch: 12, fmt: INT }, { header: 'Loss Time', wch: 13, fmt: MIN }, { header: 'Rejections', wch: 13, fmt: INT },
+  { header: 'Downtime', wch: 13, fmt: MIN }, { header: 'OT Hours', wch: 12, fmt: HOURS },
+];
+
+const lineTotalValues = (t: LineTotals): (string | number)[] => [
+  num(t.totalProduction), num(t.totalExpected), efficiencyPct(t.totalProduction, t.totalExpected), num(t.lossParts),
+  num(t.lossTimeMinutes), num(t.rejections), num(t.downtimeMinutes), num(t.otHours),
+];
+
+function sumLineTotals(items: LineTotals[]): LineTotals {
+  const sum = (k: keyof LineTotals) => items.reduce((a, t) => a + num(t[k]), 0);
+  return {
+    totalProduction: sum('totalProduction'), totalExpected: sum('totalExpected'), lossParts: sum('lossParts'),
+    lossTimeMinutes: sum('lossTimeMinutes'), rejections: sum('rejections'), downtimeMinutes: sum('downtimeMinutes'), otHours: sum('otHours'),
+  };
+}
+
+const counted = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
+// Long-range reports: one row per line and date, then the line's total — no
+// hours. Filtering on a line keeps its total; the grand total is on top.
+function buildLinePeriodSheet(filters: ExcelFilters, lines: ExcelLinePeriodRow[]): BuiltSheet {
+  const rows: (string | number)[][] = [];
+  const subtotalRows = new Set<number>();
+  lines.forEach((t) => {
+    const place = [safe(t.plant), safe(t.workshop), safe(t.division)];
+    t.days.forEach((d) => rows.push([safe(t.lineName), formatDateLabel(d.date), safe(d.shifts.join(', ')), ...place, ...lineTotalValues(d)]));
+    subtotalRows.add(rows.length);
+    rows.push([safe(t.lineName), 'TOTAL', counted(t.days.length, 'day'), ...place, ...lineTotalValues(t)]);
+  });
   return buildTableSheet({
-    title: 'LINE SUMMARY',
+    title: 'LINE SUMMARY — DATE WISE',
     subtitle: filterText(filters),
-    freezeCols: 1, // Line
-    columns: [
-      { header: 'Line', wch: 20 }, { header: 'Plant', wch: 14 }, { header: 'Workshop', wch: 14 }, { header: 'Division', wch: 12 },
-      { header: 'Produced', wch: 13, fmt: INT }, { header: 'Planned', wch: 13, fmt: INT },
-      { header: 'Rejections', wch: 13, fmt: INT }, { header: 'OT Hours', wch: 12, fmt: HOURS },
-    ],
-    rows: rows.map((t) => [
-      safe(t.lineName), safe(t.plant), safe(t.workshop), safe(t.division),
-      num(t.totalProduction), num(t.totalExpected), num(t.rejections), num(t.otHours),
+    freezeCols: 6, // Line … Division
+    columns: [{ header: 'Line', wch: 14 }, { header: 'Date', wch: 13 }, { header: 'Shift', wch: 9 }, ...LINE_TOTAL_COLUMNS],
+    totals: ['GRAND TOTAL', counted(lines.length, 'line'), '', '', '', '', ...lineTotalValues(sumLineTotals(lines))],
+    rows,
+    subtotalRows,
+  });
+}
+
+// Long-range reports: one sheet per production date — every line that ran
+// that day, with the day's total on top.
+function buildDateSheet(filters: ExcelFilters, date: string, lines: ExcelLinePeriodRow[]): BuiltSheet {
+  const onDate = lines.flatMap((line) => line.days.filter((d) => d.date === date).map((day) => ({ line, day })));
+  return buildTableSheet({
+    title: `LINE SUMMARY — ${dateSheetName(date)}`,
+    subtitle: filterText({ ...filters, fromDate: date, toDate: date }),
+    freezeCols: 5, // Line … Division
+    columns: [{ header: 'Line', wch: 14 }, { header: 'Shift', wch: 10 }, ...LINE_TOTAL_COLUMNS],
+    totals: ['TOTAL', counted(onDate.length, 'line'), '', '', '', ...lineTotalValues(sumLineTotals(onDate.map((x) => x.day)))],
+    rows: onDate.map(({ line, day }) => [
+      safe(line.lineName), safe(day.shifts.join(', ')), safe(line.plant), safe(line.workshop), safe(line.division), ...lineTotalValues(day),
     ]),
   });
 }
+
+// "14-Dec-2026"; records without a production date share one sheet.
+const dateSheetName = (date: string) => (/^\d{4}-\d{2}-\d{2}$/.test(date) ? formatDateLabel(date) : 'NO DATE');
 
 // ── HOURLY REPORT / HOURLY - <line> sheets ──────────────────────────────
 // Groups the same already-loaded records (via ExcelHourlySourceRow) into
@@ -665,9 +723,8 @@ const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric
 
 function buildPartWiseSheet(filters: ExcelFilters, rows: ExcelPartWiseSourceRow[]): BuiltSheet {
   const ws: XLSX.WorkSheet = {};
-  const merges: XLSX.Range[] = [];
   const width = PART_WISE_HEADERS.length;
-  let r = writeBanner(ws, merges, width, 'PART WISE REPORT — WELDING (BAWAL 1)', filterText(filters));
+  let r = writeBanner(ws, width, 'PART WISE REPORT — WELDING (BAWAL 1)', filterText(filters));
 
   const headerRow = r;
   PART_WISE_HEADERS.forEach((h, c) => setCell(ws, r, c, h, STYLE.tableHeader));
@@ -718,19 +775,17 @@ function buildPartWiseSheet(filters: ExcelFilters, rows: ExcelPartWiseSourceRow[
   if (byPart.size) writeRow('GRAND TOTAL', `${byPart.size} part${byPart.size === 1 ? '' : 's'}`, grand, grandStyle);
   else {
     setCell(ws, r, 0, 'No welding production in the selected filters.', STYLE.subtitle);
-    merges.push({ s: { r, c: 0 }, e: { r, c: width - 1 } });
     r++;
   }
 
   ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(headerRow, r - 1), c: width - 1 } });
-  ws['!merges'] = merges;
   // Room for the "Total — <part>" rows.
   const longestPart = Math.max(0, ...Array.from(byPart.keys(), (part) => part.length));
   ws['!cols'] = [
     { wch: Math.max(26, Math.min(50, longestPart + 12)) }, { wch: 18 }, { wch: 12 }, { wch: 8 }, { wch: 7 }, { wch: 7 }, { wch: 11 }, { wch: 11 },
     { wch: 11 }, { wch: 11 }, { wch: 11 }, { wch: 11 }, { wch: 11 },
   ];
-  return { ws, view: { freezeRows: headerRow + 1, freezeCols: 2 } };
+  return { ws, view: { freezeRows: headerRow + 1, freezeCols: 3 } }; // Part … Division
 }
 export interface ReportWorkbookInput {
   filters: ExcelFilters;
@@ -744,8 +799,8 @@ export interface ReportWorkbookInput {
   // Optional — Bawal 1 Welding records only; the PART WISE - WELDING sheet
   // is added when there are any.
   partWiseRows?: ExcelPartWiseSourceRow[];
-  // Optional — long-range reports. When given, LINE SUMMARY holds one total
-  // per line, and the DETAILED RECORDS and HOURLY sheets are left out.
+  // Optional — long-range reports. When given, LINE SUMMARY is date
+  // wise per line, every date also gets its own sheet, and the DETAILED RECORDS and HOURLY sheets are left out.
   linePeriodRows?: ExcelLinePeriodRow[];
 }
 
@@ -779,6 +834,11 @@ export function buildReportFile(input: ReportWorkbookInput): Uint8Array {
     add('LINE SUMMARY', buildLineSummarySheet(filters, lineSummaryRows));
   }
   if (partWiseRows.length > 0) add('PART WISE - WELDING', buildPartWiseSheet(filters, partWiseRows));
+
+  if (linePeriodRows) {
+    const dates = Array.from(new Set(linePeriodRows.flatMap((t) => t.days.map((d) => d.date)))).sort();
+    dates.forEach((date) => add(dateSheetName(date), buildDateSheet(filters, date, linePeriodRows)));
+  }
 
   if (!linePeriodRows && hourlyRows.length > 0) {
     add('HOURLY REPORT', buildHourlyReportSheet(filters, hourlyRows));

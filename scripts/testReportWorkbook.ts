@@ -92,14 +92,18 @@ const pane = (xml: string) => /<pane[^>]*>/.exec(xml)?.[0] ?? '';
 const short = open(sample(), 'report-short.xlsx');
 const longInput: ReportWorkbookInput = {
   ...sample(),
-  linePeriodRows: LINES.map((lineName) => ({ lineId: lineName, lineName, plant: 'Bawal 1', workshop: 'Assembly', division: null, totalProduction: 900, totalExpected: 1000, rejections: 4, otHours: 3 })),
+  linePeriodRows: LINES.map((lineName) => {
+    const day = { totalProduction: 90, totalExpected: 100, lossParts: 10, lossTimeMinutes: 12, rejections: 4, downtimeMinutes: 15, otHours: 1.5 };
+    const total = Object.fromEntries(Object.entries(day).map(([k, v]) => [k, v * DATES.length])) as typeof day;
+    return { lineId: lineName, lineName, plant: 'Bawal 1', workshop: 'Assembly', division: null, ...total, days: DATES.map((date) => ({ date, shifts: ['A', 'B'], ...day })) };
+  }),
 };
 const long = open(longInput, 'report-long.xlsx');
 
 test('sheets, short and long range', () => {
   assert.deepEqual(short.wb.SheetNames.slice(0, 6), ['SUMMARY', 'GRAPHICAL ANALYSIS', 'DETAILED RECORDS', 'LINE SUMMARY', 'PART WISE - WELDING', 'HOURLY REPORT']);
   assert.equal(short.wb.SheetNames.length, 6 + LINES.length);
-  assert.deepEqual(long.wb.SheetNames, ['SUMMARY', 'GRAPHICAL ANALYSIS', 'LINE SUMMARY', 'PART WISE - WELDING']);
+  assert.deepEqual(long.wb.SheetNames, ['SUMMARY', 'GRAPHICAL ANALYSIS', 'LINE SUMMARY', 'PART WISE - WELDING', '14-Dec-2026', '15-Dec-2026', '16-Dec-2026']);
 });
 
 test('no sheet name has an apostrophe (Excel would refuse the file)', () => {
@@ -120,12 +124,42 @@ test('every sheet freezes its heading rows; table sheets their heading columns',
   assert.match(pane(short.xml('DETAILED RECORDS')), /xSplit="6" ySplit="4"/);
 });
 
+test('columns are frozen up to Division, and no merge crosses the frozen edge', () => {
+  for (const [book, n] of [[long, 'LINE SUMMARY'], [long, '15-Dec-2026'], [long, 'PART WISE - WELDING']] as const) {
+    const p = pane(book.xml(n));
+    const x = Number(/xSplit="(\d+)"/.exec(p)![1]);
+    const y = Number(/ySplit="(\d+)"/.exec(p)![1]);
+    assert.equal(book.wb.Sheets[n][XLSX.utils.encode_cell({ r: y - 1, c: x - 1 })].v, 'Division', n);
+  }
+  for (const { wb, xml } of [short, long]) for (const n of wb.SheetNames) {
+    const x = Number(/xSplit="(\d+)"/.exec(pane(xml(n)))?.[1] ?? 0);
+    for (const m of wb.Sheets[n]['!merges'] ?? []) assert.ok(!x || m.e.c < x || m.s.c >= x, n);
+  }
+});
+
 test('the frozen rows end exactly at the table header', () => {
   const header: [string, string][] = [['DETAILED RECORDS', 'Production Date'], ['LINE SUMMARY', 'Line'], ['PART WISE - WELDING', 'Part/Model'], ['HOURLY REPORT', 'Date'], ['HOURLY - HHL-1', 'Date']];
   for (const [n, text] of header) {
     const y = /ySplit="(\d+)"/.exec(pane(short.xml(n)))![1];
     assert.equal(short.wb.Sheets[n][`A${y}`].v, text, n);
   }
+});
+
+test('long range: LINE SUMMARY is date wise with line and grand totals, no hourly sheets', () => {
+  const rows = XLSX.utils.sheet_to_json<(string | number)[]>(long.wb.Sheets['LINE SUMMARY'], { header: 1 });
+  assert.deepEqual(rows[3].slice(0, 2).concat(rows[3].slice(6, 9)), ['GRAND TOTAL', '5 lines', 1350, 1500, 90]);
+  assert.deepEqual(rows.slice(5, 9).map((r) => [r[0], r[1], r[2], r[6]]), [
+    ['HHL-1', '14-Dec-2026', 'A, B', 90], ['HHL-1', '15-Dec-2026', 'A, B', 90], ['HHL-1', '16-Dec-2026', 'A, B', 90], ['HHL-1', 'TOTAL', '3 days', 270],
+  ]);
+  assert.equal(rows.length, 5 + LINES.length * (DATES.length + 1));
+  assert.ok(!long.wb.SheetNames.some((n) => /HOURLY|DETAILED/.test(n)));
+});
+
+test('long range: one sheet per date, with that date only and its total', () => {
+  const rows = XLSX.utils.sheet_to_json<(string | number)[]>(long.wb.Sheets['15-Dec-2026'], { header: 1 });
+  assert.equal(rows[1][0], 'LINE SUMMARY — 15-Dec-2026');
+  assert.deepEqual([rows[3][0], rows[3][1], rows[3][5], rows[3][6]], ['TOTAL', '5 lines', 450, 500]);
+  assert.deepEqual(rows.slice(5).map((r) => r[0]), LINES);
 });
 
 test('hourly totals match the summary', () => {

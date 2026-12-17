@@ -18,9 +18,9 @@
 //      records in the group and de-duplicated by name, since split slots and
 //      changeover segments repeat the same session roster on every record.
 //   3. A flat list of every matching slot record
-// For a range of LONG_RANGE_DAYS or more, 2 and 3 are replaced by one total
-// per line for the whole period (production / planned, rejections, OT hours),
-// on screen, in the shared text and in the Excel export.
+// For a range of LONG_RANGE_DAYS or more, 2 and 3 are replaced by one row
+// per line and date (no hourly / slot records) under each line's total, on
+// screen and in the Excel export. The shared text keeps just the line totals.
 // "Share Summary" uses React Native's built-in Share API — no extra deps.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -138,6 +138,7 @@ type LineDayBreakdown = {
   lineId: string;
   lineName: string;
   shift: 'A' | 'B' | null;
+  productionDate: string; // YYYY-MM-DD, or 'unknown'
   dateLabel: string;
   records: number;
   // Every value below is a plain sum across the independent records in this
@@ -165,9 +166,12 @@ type LineDayBreakdown = {
 
 const SHIFTS = ['All', 'A', 'B'] as const;
 
-// Reports covering this many days or more (both ends included) show only one
-// total per line instead of per-day cards and hourly / slot records.
+// Reports covering this many days or more (both ends included) show each
+// line date wise instead of per-shift cards and hourly / slot records.
 const LONG_RANGE_DAYS = 7;
+// Past this many date rows in all, line cards start closed (tap to open) so a
+// long report of many lines still opens quickly on a phone.
+const MAX_OPEN_DAY_ROWS = 300;
 
 // ─── Dropdown picker (tap-a-box → select from list) ────────────────────────────
 // Matches the picker pattern used in RecordProductionScreen: each filter is a
@@ -366,6 +370,8 @@ export default function GenerateReportScreen() {
   // Whether the generated report covers LONG_RANGE_DAYS or more. Set on
   // generate, so editing the date inputs afterwards doesn't switch the layout.
   const [isLongRange, setIsLongRange] = useState(false);
+  // Long-range line cards the user opened / closed, by lineId.
+  const [lineDaysOpen, setLineDaysOpen] = useState<Record<string, boolean>>({});
   // Full stop intervals of the report's sessions (see the header note), as
   // loaded for the last generate, already through the same filters as
   // `records`. With a Part filter the full sources are left out: downtime
@@ -496,6 +502,7 @@ export default function GenerateReportScreen() {
     // reused here, showing records from the wrong date range under the
     // newly generated report.
     setLineSlotRecordsOpen({});
+    setLineDaysOpen({});
     setLineSlotRecordsCache({});
     setLineSlotRecordsLoading({});
     setLineSlotRecordsError({});
@@ -860,6 +867,7 @@ export default function GenerateReportScreen() {
           lineId: r.lineId ?? 'unknown',
           lineName: r.lineName ?? 'Unknown line',
           shift: r.shift ?? null,
+          productionDate: pd,
           dateLabel: formatProductionDayLabel(pd),
           records: 1,
           totalProduction: produced,
@@ -901,6 +909,7 @@ export default function GenerateReportScreen() {
         lineId: lineId || 'unknown',
         lineName: lineNameById.get(lineId) ?? sourceNames.get(lineId) ?? 'Unknown line',
         shift: shift === 'A' || shift === 'B' ? shift : null,
+        productionDate: pd || 'unknown',
         dateLabel: formatProductionDayLabel(pd || 'unknown'),
         records: 0,
         totalProduction: 0,
@@ -923,41 +932,58 @@ export default function GenerateReportScreen() {
       .sort((a, b) => (a.lineName + a.dateLabel).localeCompare(b.lineName + b.dateLabel));
   }, [records, downtimeIntervals, downtimeSources, allLines]);
 
-  // ── Long-range report: one total per line for the whole period ─────────
-  // Re-aggregates byLine by lineId, so OT stays counted once per line + date
-  // + shift. Groups holding only downtime (no saved slot) are left out since
-  // downtime isn't part of these totals.
+  // ── Long-range report: every line date wise, with its period total ─────
+  // Re-aggregates byLine (line + date + shift) to line + date, so OT stays
+  // counted once per shift and the days add up to the summary — including
+  // downtime of sessions with no saved slot.
   const linePeriodTotals = useMemo<ExcelLinePeriodRow[]>(() => {
-    const locationById = new Map<string, { plant?: string | null; workshop?: string | null; division?: string | null }>();
-    records.forEach((r) => { if (!locationById.has(r.lineId ?? 'unknown')) locationById.set(r.lineId ?? 'unknown', r); });
+    const lineById = new Map<string, { plant?: string | null; workshop?: string | null; division?: string | null }>(allLines.map((l) => [l.id, l]));
+    records.forEach((r) => { if (r.lineId && !lineById.has(r.lineId)) lineById.set(r.lineId, r); });
+    const zero = () => ({
+      totalProduction: 0, totalExpected: 0, lossParts: 0, lossTimeMinutes: 0, rejections: 0, downtimeMinutes: 0, otHours: 0,
+    });
+    const add = (t: ReturnType<typeof zero>, b: LineDayBreakdown) => {
+      t.totalProduction += b.totalProduction;
+      t.totalExpected += b.totalExpected;
+      t.lossParts += b.lossParts;
+      t.lossTimeMinutes += b.lossTimeMinutes;
+      t.rejections += b.rejections;
+      t.downtimeMinutes += b.downtimeMinutes;
+      t.otHours += b.otHours;
+    };
     const map = new Map<string, ExcelLinePeriodRow>();
     byLine.forEach((b) => {
-      if (b.records === 0) return;
       let t = map.get(b.lineId);
       if (!t) {
-        const loc = locationById.get(b.lineId);
+        const loc = lineById.get(b.lineId);
         t = {
           lineId: b.lineId,
           lineName: b.lineName,
           plant: loc?.plant ?? null,
           workshop: loc?.workshop ?? null,
           division: loc?.division ?? null,
-          totalProduction: 0,
-          totalExpected: 0,
-          rejections: 0,
-          otHours: 0,
+          ...zero(),
+          days: [],
         };
         map.set(b.lineId, t);
       }
-      t.totalProduction += b.totalProduction;
-      t.totalExpected += b.totalExpected;
-      t.rejections += b.rejections;
-      t.otHours += b.otHours;
+      let day = t.days.find((d) => d.date === b.productionDate);
+      if (!day) {
+        day = { date: b.productionDate, shifts: [], ...zero() };
+        t.days.push(day);
+      }
+      if (b.shift && !day.shifts.includes(b.shift)) day.shifts.push(b.shift);
+      add(day, b);
+      add(t, b);
     });
-    return Array.from(map.values()).sort((a, b) =>
-      a.lineName.localeCompare(b.lineName, undefined, { numeric: true, sensitivity: 'base' })
-    );
-  }, [byLine, records]);
+    const lines = Array.from(map.values());
+    lines.forEach((t) => {
+      t.days.sort((a, b) => a.date.localeCompare(b.date));
+      t.days.forEach((d) => d.shifts.sort());
+    });
+    return lines.sort((a, b) => a.lineName.localeCompare(b.lineName, undefined, { numeric: true, sensitivity: 'base' }));
+  }, [byLine, records, allLines]);
+  const lineDaysOpenByDefault = linePeriodTotals.reduce((n, t) => n + t.days.length, 0) <= MAX_OPEN_DAY_ROWS;
 
   // ── Chart data: Production vs Planned, one pair per line ───────────────
   // Collapses byLine (which is grouped by line + date + shift) down to a
@@ -1611,25 +1637,57 @@ export default function GenerateReportScreen() {
                   </View>
                 )}
 
-                <Text style={[styles.sectionLabel, { marginTop: 18 }]}>BY LINE</Text>
-                {isLongRange && linePeriodTotals.map((t) => (
-                  <View key={t.lineId} style={styles.lineCard}>
-                    <View style={styles.lineCardTopRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.lineCardTitle}>{t.lineName}</Text>
-                        <Text style={styles.lineCardMeta}>
-                          {[t.plant, t.workshop, t.division].filter(Boolean).join(' · ') || '—'}
-                        </Text>
-                      </View>
-                      <View style={{ alignItems: 'flex-end', gap: 2 }}>
-                        {/* Produced / Planned over the whole period */}
-                        <Text style={styles.lineCardStat}>{t.totalProduction} / {t.totalExpected}</Text>
-                        <Text style={styles.lineCardReject}>{t.rejections} rejected</Text>
-                        <Text style={styles.lineCardMeta}>OT {t.otHours} h</Text>
-                      </View>
+                <Text style={[styles.sectionLabel, { marginTop: 18 }]}>{isLongRange ? 'LINE SUMMARY — DATE WISE' : 'BY LINE'}</Text>
+                {isLongRange && linePeriodTotals.map((t) => {
+                  const isOpen = lineDaysOpen[t.lineId] ?? lineDaysOpenByDefault;
+                  const effOf = (v: { totalProduction: number; totalExpected: number }) =>
+                    v.totalExpected > 0 ? Math.round((v.totalProduction / v.totalExpected) * 1000) / 10 : 0;
+                  return (
+                    <View key={t.lineId} style={styles.lineCard}>
+                      <Pressable
+                        onPress={() => setLineDaysOpen((prev) => ({ ...prev, [t.lineId]: !isOpen }))}
+                        style={styles.lineCardTopRow}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.lineCardTitle}>{t.lineName}</Text>
+                          <Text style={styles.lineCardMeta}>
+                            {[t.plant, t.workshop, t.division].filter(Boolean).join(' · ') || '—'}
+                          </Text>
+                          <Text style={styles.lineCardMeta}>{t.days.length} day{t.days.length === 1 ? '' : 's'}</Text>
+                        </View>
+                        <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                          {/* Produced / Planned over the whole period */}
+                          <Text style={styles.lineCardStat}>{t.totalProduction} / {t.totalExpected} · {effOf(t)}%</Text>
+                          <Text style={styles.lineCardReject}>{t.rejections} rejected</Text>
+                          <Text style={styles.lineCardMeta}>OT {t.otHours} h</Text>
+                        </View>
+                        <Ionicons name={isOpen ? 'chevron-up' : 'chevron-down'} size={16} color="#8A96A3" style={{ marginLeft: 10 }} />
+                      </Pressable>
+                      {isOpen && (
+                        <View style={styles.dayTable}>
+                          <View style={styles.dayRow}>
+                            <Text style={[styles.dayHead, styles.dayDate]}>Date</Text>
+                            <Text style={[styles.dayHead, styles.dayOutput]}>Produced / Plan</Text>
+                            <Text style={styles.dayHead}>Eff.</Text>
+                            <Text style={styles.dayHead}>Rej.</Text>
+                            <Text style={styles.dayHead}>Down</Text>
+                            <Text style={styles.dayHead}>OT</Text>
+                          </View>
+                          {t.days.map((d) => (
+                            <View key={d.date} style={[styles.dayRow, styles.dayRowBorder]}>
+                              <Text style={[styles.dayCell, styles.dayDate]}>{formatProductionDayLabel(d.date)}</Text>
+                              <Text style={[styles.dayCell, styles.dayOutput]}>{d.totalProduction} / {d.totalExpected}</Text>
+                              <Text style={styles.dayCell}>{effOf(d)}%</Text>
+                              <Text style={[styles.dayCell, d.rejections > 0 && { color: '#D64545' }]}>{d.rejections}</Text>
+                              <Text style={styles.dayCell}>{formatDowntimeMinutes(Math.round(d.downtimeMinutes))}</Text>
+                              <Text style={[styles.dayCell, d.otHours > 0 && { color: '#F2A93B' }]}>{d.otHours} h</Text>
+                            </View>
+                          ))}
+                        </View>
+                      )}
                     </View>
-                  </View>
-                ))}
+                  );
+                })}
                 {!isLongRange && byLine.map((b) => {
                   const eff = b.totalExpected > 0
                     ? Math.round((b.totalProduction / b.totalExpected) * 1000) / 10
@@ -1857,6 +1915,14 @@ const styles = StyleSheet.create({
   // The original single-row content (line name/meta/operators on the left,
   // stats on the right) — unchanged, just named so it can sit above the
   // new "View Slot Records" button/section within the now-column lineCard.
+  // Date-wise rows inside a long-range line card
+  dayTable: { marginTop: 10, borderTopWidth: 1, borderTopColor: '#2C343C', paddingTop: 4 },
+  dayRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, gap: 4 },
+  dayRowBorder: { borderTopWidth: 1, borderTopColor: '#242B32' },
+  dayHead: { flex: 1, color: '#8A96A3', fontSize: 11, fontWeight: '700', textAlign: 'right' },
+  dayCell: { flex: 1, color: '#ECEFF2', fontSize: 11.5, textAlign: 'right' },
+  dayDate: { flex: 1.1, textAlign: 'left' },
+  dayOutput: { flex: 2 },
   lineCardTopRow: { flexDirection: 'row', alignItems: 'center' },
   lineCardTitle: { color: '#ECEFF2', fontSize: 14, fontWeight: '700' },
   lineCardMeta: { color: '#8A96A3', fontSize: 11.5, marginTop: 2 },
