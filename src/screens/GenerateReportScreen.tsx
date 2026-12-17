@@ -61,8 +61,9 @@ import WebReportCharts from '../components/reportCharts/WebReportCharts';
 const IS_WEB = Platform.OS === 'web';
 // npm install xlsx-js-style && npx expo install expo-file-system expo-sharing
 // (xlsx-js-style, not xlsx — the plain SheetJS Community build strips cell
-// styles on write, so it can't produce the styled report in reportExcelExport.ts)
-import { exportReportToExcel, ExcelDetailRow, ExcelLineSummaryRow, ExcelLinePeriodRow, ExcelHourlySourceRow, ExcelPartWiseSourceRow } from '../utils/reportExcelExport';
+// styles on write, so it can't produce the styled report in reportWorkbook.ts)
+import { exportReportToExcel } from '../utils/reportExcelExport';
+import type { ExcelDetailRow, ExcelLineSummaryRow, ExcelLinePeriodRow, ExcelHourlySourceRow, ExcelPartWiseSourceRow } from '../utils/reportWorkbook';
 import { isMultiPartWeldingLine } from '../utils/weldingMultiPart';
 import { otHoursByLineShift, otHoursTotal, workedOtHours } from '../utils/otHours';
 
@@ -101,7 +102,7 @@ interface ProductionRecord {
   slotLabel: string | null;
   slotStartMinutesAbs: number | null;
   slotEndMinutesAbs: number | null;
-  // Nominal clock hour of the slot (newer records only) — see reportExcelExport hourBucketStart.
+  // Nominal clock hour of the slot (newer records only) — see reportWorkbook hourBucketStart.
   hourStartMinutesAbs: number | null;
   productionDate: string | null;
   // expectedParts = this slot/segment's own target (cycle time × its duration)
@@ -1135,8 +1136,8 @@ export default function GenerateReportScreen() {
 
   // Builds the workbook purely from the already-generated `records` /
   // `summary` / `byLine` — no new Firestore query. Mirrors handleShare's
-  // pattern (same filter/loss-reason values), just exported as three sheets
-  // instead of one text message.
+  // pattern (same filter/loss-reason values), just exported as a workbook
+  // (incl. the chart data below, for its GRAPHICAL ANALYSIS sheet).
   const handleExportExcel = async () => {
     if (exportingExcel) return;
     setExportingExcel(true);
@@ -1240,6 +1241,10 @@ export default function GenerateReportScreen() {
         summary,
         detailRows,
         lineSummaryRows,
+        graphData: {
+          lineTotals, productionTrend, otTrend, lossByReason,
+          downtimeByReason, rejectionsByPart, productionByPart, operatorDistribution,
+        },
         hourlyRows,
         partWiseRows,
         linePeriodRows: isLongRange ? linePeriodTotals : undefined,

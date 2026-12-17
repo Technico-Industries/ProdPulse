@@ -70,7 +70,8 @@
     "test:welding-multi-part": "tsx scripts/testWeldingMultiPart.ts",
     "build": "expo export --platform web",
     "test:rules": "firebase emulators:exec --only firestore --project demo-technico-rules \"tsx tests/firestore-rules/rules.test.ts\"",
-    "test:ot-hours": "tsx scripts/testOtHours.ts"
+    "test:ot-hours": "tsx scripts/testOtHours.ts",
+    "test:report-workbook": "tsx scripts/testReportWorkbook.ts"
   },
   "private": true
 }
