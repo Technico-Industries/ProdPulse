@@ -229,6 +229,31 @@ export function currentModel(s: RunningSession, parts: { name: string }[] | unde
   return latest?.partName ?? null;
 }
 
+// Every part running now per line, in track order: one name normally, more
+// for a Bawal 1 Welding line running several parts side by side. The same
+// part on two fixtures is listed once. Lines with no known part are left out.
+export function currentPartsByLine(
+  sessions: RunningSession[],
+  records: RunningRecord[],
+  partsByLine: LinePartsLookup,
+  nowMs: number
+): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  [...sessions]
+    .sort((a, b) => a.trackIndex - b.trackIndex)
+    .forEach((s) => {
+      const own = recordsForSession(
+        { lineId: s.lineId, lineName: s.lineName, shift: s.shift, productionDate: s.productionDate, lineStopped: s.lineStopped, stopsBySlot: null, startedAtMs: s.startedAtMs, updatedAtMs: s.updatedAtMs, trackIndex: s.trackIndex },
+        records
+      );
+      const name = currentModel(s, partsByLine[s.lineId], sessionNowAbs(s.productionDate, nowMs), own)?.trim();
+      if (!name) return;
+      const names = out.get(s.lineId) ?? [];
+      if (!names.includes(name)) out.set(s.lineId, [...names, name]);
+    });
+  return out;
+}
+
 export function buildRunningLineCards(
   sessions: RunningSession[],
   records: RunningRecord[],

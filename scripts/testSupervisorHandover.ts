@@ -38,6 +38,7 @@ import {
   RunningRecord,
   buildRunningLineCards,
   currentModel,
+  currentPartsByLine,
   isHandover,
   isSupervisorsSession,
   parseRunningSession,
@@ -637,6 +638,24 @@ async function main() {
     b.open('L6');
     assert.equal(await b.saveSlot(0, 90), true);
     assert.equal(db4.sessions.get('L6')!.supervisorUid, 'uid-A');
+  });
+
+  await test('current part per line: follows changeovers, lists parallel tracks once each', () => {
+    const base = { shift: 'A', productionDate: DAY, selectedPartIndex: 0 };
+    const sessions = [
+      parseRunningSession('W1__t3', { ...base, lineId: 'W1', trackIndex: 3 }),
+      parseRunningSession('W1__t2', { ...base, lineId: 'W1', trackIndex: 2, selectedPartIndex: 1 }),
+      parseRunningSession('W1', { ...base, lineId: 'W1' }),
+      parseRunningSession('L1', { ...base, lineId: 'L1', changeovers: { 3: { slotIndex: 3, atAbs: 630, newPartIndex: 1 } } }),
+      parseRunningSession('X', { ...base, lineId: 'X' }),
+    ];
+    const parts = [{ name: 'P-A' }, { name: 'P-B' }];
+    const lookup = { W1: parts, L1: parts };
+    const at600 = currentPartsByLine(sessions, [], lookup, at(DAY, 600));
+    assert.deepEqual(at600.get('W1'), ['P-A', 'P-B']);
+    assert.deepEqual(at600.get('L1'), ['P-A']);
+    assert.equal(at600.has('X'), false);
+    assert.deepEqual(currentPartsByLine(sessions, [], lookup, at(DAY, 640)).get('L1'), ['P-B']);
   });
 
   console.log(`\n${passed} passed`);

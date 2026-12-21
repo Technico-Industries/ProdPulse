@@ -73,6 +73,7 @@ import {
 import { useAuthStore } from '../stores/authStore';
 import { DowntimeStop, LineDowntimeSummary, formatDowntimeMinutes, lineDowntimeSummary } from '../utils/downtime';
 import { adminEndProductionSession } from '../services/endProductionSession';
+import { LinePartsLookup, RunningSession, currentPartsByLine, parseRunningSession } from '../utils/supervisorHandover';
 import { EndProductionTarget, confirmAndEndProduction, sessionInstanceOf } from '../utils/endProduction';
 
 // Cross-platform yes/no — Alert buttons don't fire on react-native-web (see
@@ -137,7 +138,7 @@ function EfficiencyCapsule({ card, expanded, onPress }: { card: LiveLine; expand
       accessibilityLabel={`${card.lineName}${shiftCode ? `, shift ${shiftCode}` : ''}: ${figures === '— / —' ? 'no production yet' : `${figures.replace(' / ', ' of ')} parts`}, efficiency ${
         active ? `${pct.replace('%', ' percent')}` : 'not available'
       }`}
-      accessibilityHint={expanded ? 'Hides slot, rejection and downtime details' : 'Shows slot, rejection and downtime details'}
+      accessibilityHint={expanded ? 'Hides part, slot, rejection and downtime details' : 'Shows part, slot, rejection and downtime details'}
     >
       {/* Only this track clips (rounded ends on the fill); the text layer
           above it is never clipped. */}
@@ -211,6 +212,7 @@ function LineTile({
   ending,
   onEnd,
   downtime,
+  currentParts,
   expanded,
   sideBySide,
   onToggle,
@@ -222,6 +224,8 @@ function LineTile({
   onEnd: ((card: LiveLine) => void) | null;
   // The session's downtime so far (null for a line that isn't running).
   downtime: LineDowntimeSummary | null;
+  // Part(s) on the line now; more than one only on multi-part welding lines.
+  currentParts: string[];
   // Expanded across the whole grid row, with Last slot / Rejection / Downtime.
   expanded: boolean;
   // Wide enough for the three blocks beside the capsule; else under it.
@@ -289,7 +293,7 @@ function LineTile({
     return <View style={[styles.cell, { width: width as any }]}>{head}</View>;
   }
 
-  // Expanded section, in order: status badge + shift · (stop details) ·
+  // Expanded section, in order: shift + supervisor · current part · (stop details) ·
   // Last slot / Rejection / Downtime · End Production. Shift downtime is
   // only in the Downtime block.
   const section = (
@@ -304,6 +308,16 @@ function LineTile({
               <Text style={styles.supervisorName}>{card.supervisorName}</Text>
             </View>
           ) : null}
+        </View>
+      ) : null}
+      {card.status !== 'not_running' ? (
+        <View
+          style={styles.currentPart}
+          accessible
+          accessibilityLabel={`Current part: ${currentParts.join(', ') || 'not available'}`}
+        >
+          <Text style={styles.blockLabel}>{currentParts.length > 1 ? 'Current parts' : 'Current part'}</Text>
+          <Text style={styles.blockValue}>{currentParts.join('\n') || '—'}</Text>
         </View>
       ) : null}
       {detail || currentStopText ? (
@@ -487,6 +501,8 @@ export default function LineEfficiencyOverviewScreen() {
   const [linesError, setLinesError] = useState<string | null>(null);
 
   const [sessions, setSessions] = useState<LiveSession[]>([]);
+  // The same docs with part + changeovers, for the current part name.
+  const [runningSessions, setRunningSessions] = useState<RunningSession[]>([]);
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
 
@@ -502,8 +518,13 @@ export default function LineEfficiencyOverviewScreen() {
       setLines(
         snap.docs.map((d) => {
           const data: any = d.data();
+          const parts =
+            Array.isArray(data.parts) && data.parts.length ? data.parts :
+            Array.isArray(data.models) && data.models.length ? data.models :
+            Array.isArray(data.partsList) ? data.partsList : [];
           return {
             id: d.id,
+            parts: parts.map((p: any) => ({ name: p?.name ?? p?.partName ?? '' })),
             lineName: data.lineName ?? null,
             plant: data.plant ?? null,
             workshop: data.workshop ?? null,
@@ -529,6 +550,7 @@ export default function LineEfficiencyOverviewScreen() {
     const unsub = onSnapshot(
       collection(db, 'activeSessions'),
       (snap) => {
+        setRunningSessions(snap.docs.map((d) => parseRunningSession(d.id, d.data())));
         setSessions(
           snap.docs.map((d) => {
             const data: any = d.data();
@@ -650,13 +672,14 @@ export default function LineEfficiencyOverviewScreen() {
 
   // ── Downtime per running line, from its activeSessions stopsBySlot (the
   // persisted stop intervals) — so it survives refreshes and is the same on
-  // every device. The clock ticks only while a line is stopped.
+  // every device. The clock ticks faster while a line is stopped; otherwise
+  // once a minute, so a changeover's new part shows when its time comes.
   const anyStopped = useMemo(() => sessions.some((s) => s.lineStopped), [sessions]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     setNowMs(Date.now());
-    if (!anyStopped) return;
-    const id = setInterval(() => setNowMs(Date.now()), 15000);
+    if (sessions.length === 0) return;
+    const id = setInterval(() => setNowMs(Date.now()), anyStopped ? 15000 : 60000);
     return () => clearInterval(id);
   }, [anyStopped, sessions]);
 
@@ -700,6 +723,13 @@ export default function LineEfficiencyOverviewScreen() {
     );
     return map;
   }, [sessions, nowMs]);
+  const partsNow = useMemo(() => {
+    const lookup: LinePartsLookup = {};
+    lines.forEach((l) => {
+      lookup[l.id] = (l.parts ?? []).map((p) => ({ name: p.name ?? '' }));
+    });
+    return currentPartsByLine(runningSessions, records, lookup, nowMs);
+  }, [lines, runningSessions, records, nowMs]);
   const activeFilterCount = [plant, workshop, division].filter(Boolean).length;
 
   // ── End Production (admin) — see utils/endProduction. The UI check below
@@ -928,6 +958,7 @@ export default function LineEfficiencyOverviewScreen() {
                     ending={endingLines.has(card.lineId)}
                     onEnd={isAdmin ? endProduction : null}
                     downtime={card.status !== 'not_running' ? downtimeByLine.get(card.lineId) ?? null : null}
+                    currentParts={partsNow.get(card.lineId) ?? []}
                     expanded={expandedId === card.lineId}
                     sideBySide={sideBySide}
                     onToggle={toggleExpanded}
@@ -1184,6 +1215,7 @@ const styles = StyleSheet.create({
   supervisorName: { color: '#ECEFF2', fontSize: 12.5, fontWeight: '700', flexShrink: 1 },
   statusShift: { color: '#8A96A3', fontSize: 11.5, fontWeight: '700' },
   statusDetail: { color: '#8A96A3', fontSize: 11.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  currentPart: { gap: 3, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, backgroundColor: '#14181C' },
   blocksSide: { flexDirection: 'row', gap: 8 },
   blockSide: {
     flex: 1,
