@@ -107,6 +107,13 @@ function dateStrDaysAgo(days: number) {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
+// The day `days` after (or before, if negative) a YYYY-MM-DD date, local time.
+function shiftDateStr(s: string, days: number) {
+  const [y, m, d] = s.split('-').map(Number);
+  const next = new Date(y, m - 1, d + days);
+  return `${next.getFullYear()}-${pad2(next.getMonth() + 1)}-${pad2(next.getDate())}`;
+}
+
 function isValidDateStr(s: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(`${s}T00:00:00`).getTime());
 }
@@ -310,6 +317,7 @@ function FilterDropdown({
   onChange,
   formatOption = (o) => o,
   disabled = false,
+  half = false,
 }: {
   label: string;
   allLabel: string;
@@ -318,17 +326,20 @@ function FilterDropdown({
   onChange: (next: string | null) => void;
   formatOption?: (o: string) => string;
   disabled?: boolean;
+  // Two per row on narrow screens. A chosen value then replaces the label, so
+  // it isn't cut off; the accessible name keeps both.
+  half?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const items: (string | null)[] = [null, ...options];
   return (
-    <View style={styles.filterItem}>
-      <Text style={styles.filterLabel} numberOfLines={1}>{label.toUpperCase()}</Text>
+    <>
       <Pressable
         onPress={() => setOpen(true)}
         disabled={disabled}
         style={({ pressed }) => [
           styles.filterBox,
+          half && styles.filterBoxHalf,
           value !== null && styles.filterBoxActive,
           disabled && styles.filterBoxDisabled,
           pressed && styles.pressed,
@@ -336,10 +347,11 @@ function FilterDropdown({
         accessibilityRole="button"
         accessibilityLabel={`${label}: ${value ? formatOption(value) : allLabel}`}
       >
-        <Text style={[styles.filterBoxText, value !== null && styles.filterBoxTextActive]} numberOfLines={1}>
+        {half && value !== null ? null : <Text style={styles.filterLabel}>{label}</Text>}
+        <Text style={[styles.filterBoxText, half && value !== null && styles.filterBoxTextAlone]} numberOfLines={1}>
           {value ? formatOption(value) : 'All'}
         </Text>
-        <Ionicons name="chevron-down" size={14} color="#8A96A3" />
+        <Ionicons name="chevron-down" size={14} color={value !== null ? '#4C9A6A' : '#8A96A3'} />
       </Pressable>
 
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
@@ -358,7 +370,7 @@ function FilterDropdown({
                     }}
                     style={({ pressed }) => [styles.filterOption, active && styles.filterOptionActive, pressed && styles.pressed]}
                   >
-                    <Text style={[styles.filterOptionText, active && styles.filterBoxTextActive]}>
+                    <Text style={[styles.filterOptionText, active && styles.filterOptionTextActive]}>
                       {o ? formatOption(o) : allLabel}
                     </Text>
                     {active ? <Ionicons name="checkmark" size={16} color="#4C9A6A" /> : null}
@@ -369,51 +381,60 @@ function FilterDropdown({
           </Pressable>
         </Pressable>
       </Modal>
-    </View>
+    </>
   );
 }
 
-function KpiTile({ label, value, color, width }: { label: string; value: string; color?: string; width: string }) {
+function HeroStat({ label, value }: { label: string; value: number }) {
   return (
-    <View style={[styles.kpiTile, { width: width as any }]}>
-      <Text style={styles.kpiLabel} numberOfLines={2}>
-        {label}
-      </Text>
-      <Text style={[styles.kpiValue, color ? { color } : null]} numberOfLines={1} adjustsFontSizeToFit>
-        {value}
-      </Text>
+    <View style={styles.heroStat}>
+      <Text style={styles.heroStatValue}>{formatInt(value)}</Text>
+      <Text style={styles.heroStatLabel}>{label}</Text>
     </View>
   );
 }
 
-// A compact ranked list card: label · qty · share, sorted high → low.
+function ShareBar({ share }: { share: number }) {
+  return (
+    <View style={styles.shareTrack}>
+      <View style={[styles.shareFill, { width: `${Math.min(100, Math.max(0, share))}%` }]} />
+    </View>
+  );
+}
+
+// A compact list card: label · share · qty over a bar of its share of the total.
 function RankedCard({
   title,
   rows,
   total,
   limit,
-  width,
+  limitWord = 'Top',
+  basis,
 }: {
   title: string;
   rows: { label: string; qty: number; count: number }[];
   total: number;
   limit?: number;
-  width: string;
+  limitWord?: string;
+  basis: `${number}%`;
 }) {
   const shown = limit ? rows.slice(0, limit) : rows;
   return (
-    <View style={[styles.card, { width: width as any }]}>
-      <View style={styles.cardHeader}>
-        <Text style={styles.cardLabel}>{title}</Text>
-        {limit && rows.length > limit ? <Text style={styles.cardMeta}>Top {limit} of {rows.length}</Text> : null}
+    <View style={[styles.card, styles.rankCard, { flexBasis: basis }]}>
+      <View style={styles.blockHeader}>
+        <Text style={styles.sectionTitle}>{title}</Text>
+        {limit && rows.length > limit ? <Text style={styles.cardMeta}>{limitWord} {limit} of {rows.length}</Text> : null}
       </View>
-      {shown.map((r, i) => (
-        <View key={r.label} style={[styles.rankRow, i > 0 && styles.rowBorder]}>
-          <Text style={styles.rankLabel} numberOfLines={1}>
-            {r.label}
-          </Text>
-          <Text style={styles.rankShare}>{pct(r.qty, total)}%</Text>
-          <Text style={styles.rankQty}>{formatInt(r.qty)}</Text>
+      {shown.map((r) => (
+        <View key={r.label} style={styles.rankItem}>
+          <View style={styles.rankRow}>
+            <Text style={styles.rankLabel} numberOfLines={2}>
+              {r.label}
+            </Text>
+            <Text style={styles.shareText}>{pct(r.qty, total)}%</Text>
+            <Text style={styles.rankQty}>{formatInt(r.qty)}</Text>
+          </View>
+          <ShareBar share={pct(r.qty, total)} />
         </View>
       ))}
     </View>
@@ -636,17 +657,28 @@ export default function QualityOverviewScreen() {
     [filtered]
   );
 
-  // ── Responsive layout — percentage widths in wrapping rows, no overflow.
-  // Compact layout: all five KPI tiles on one row from tablet width up, and
-  // a smaller donut, so more of the period fits on screen.
+  // ── Responsive layout — percentage bases in wrapping rows; cards grow to
+  // fill each row, so nothing overflows.
   const isWide = width >= 760;
-  const kpiColumns = width >= 600 ? 5 : width >= 380 ? 3 : 2;
-  const kpiWidth = `${100 / kpiColumns - (kpiColumns === 2 ? 1.6 : 1.2)}%`;
-  const infoColumns = width >= 1000 ? 3 : width >= 600 ? 2 : 1;
-  const infoWidth = infoColumns === 1 ? '100%' : `${100 / infoColumns - (infoColumns === 2 ? 1.6 : 1.2)}%`;
   const donutRadius = isWide ? 80 : Math.max(64, Math.min(80, (width - 48) / 4));
 
   const isMultiDay = range.from !== range.to;
+  const showPlantCard = !plant && byPlant.length > 1;
+  const infoCards = 3 + (showPlantCard ? 1 : 0) + (isMultiDay ? 1 : 0);
+  const infoColumns = width >= 1000 ? (infoCards === 4 ? 4 : 3) : width >= 600 ? 2 : 1;
+  const infoBasis = `${infoColumns === 1 ? 100 : Math.floor(94 / infoColumns)}%` as const;
+  // The day arrows move a single-day period; no stepping into the future.
+  const canStepForward = range.to < todayStr();
+  const stepDay = (days: number) => {
+    const next = shiftDateStr(range.from, days);
+    setRange({ from: next, to: next });
+  };
+  const clearFilters = () => {
+    setShift(null);
+    setPlant(null);
+    setWorkshop(null);
+    setDivision(null);
+  };
   const activeFilters = [shift ? `Shift ${shift}` : null, plant, workshop, division].filter(Boolean) as string[];
   const isEmptyPeriod = !loading && !loadError && records !== null && records.length === 0;
   const isEmptyPlant = !loading && !loadError && records !== null && records.length > 0 && filtered.length === 0;
@@ -666,7 +698,7 @@ export default function QualityOverviewScreen() {
         </Pressable>
         <View style={{ flex: 1 }}>
           <Text style={styles.brand}>ProdPulse</Text>
-          <Text style={styles.brandSub}>Quality Report</Text>
+          <Text style={styles.brandSub} numberOfLines={1}>Quality Report</Text>
         </View>
         <WebRefreshButton onRefresh={onRefresh} refreshing={refreshing} />
         <View style={styles.rolePill}>
@@ -680,34 +712,57 @@ export default function QualityOverviewScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#4C9A6A" colors={['#4C9A6A']} />}
       >
-        {/* ── Period + plant ─────────────────────────────────────────── */}
-        <View style={styles.block}>
-          <Text style={styles.sectionLabel}>REPORT PERIOD</Text>
+        {/* ── Toolbar: period + filters ──────────────────────────────── */}
+        <View style={styles.toolbar}>
           <View style={styles.dateRow}>
+            <View style={styles.stepper}>
+            {!isMultiDay ? (
+              <Pressable
+                onPress={() => stepDay(-1)}
+                style={({ pressed }) => [styles.stepButton, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel="Previous day"
+              >
+                <Ionicons name="chevron-back" size={18} color="#ECEFF2" />
+              </Pressable>
+            ) : null}
             <Pressable
               onPress={() => setPickerOpen(true)}
-              style={({ pressed }) => [styles.dateButton, pressed && styles.pressed]}
+              style={({ pressed }) => [styles.dateButton, !isMultiDay && styles.dateButtonStepped, pressed && styles.pressed]}
               accessibilityRole="button"
               accessibilityLabel={`Change report period, currently ${rangeLabel(range)}`}
             >
               <Ionicons name="calendar-outline" size={16} color="#4C9A6A" />
               <Text style={styles.dateButtonText}>{rangeLabel(range)}</Text>
-              <Ionicons name="chevron-down" size={16} color="#8A96A3" />
+              {isMultiDay ? <Ionicons name="chevron-down" size={16} color="#8A96A3" /> : null}
             </Pressable>
+            {!isMultiDay ? (
+              <Pressable
+                onPress={() => stepDay(1)}
+                disabled={!canStepForward}
+                style={({ pressed }) => [styles.stepButton, pressed && styles.pressed, !canStepForward && styles.stepDisabled]}
+                accessibilityRole="button"
+                accessibilityLabel="Next day"
+                accessibilityState={{ disabled: !canStepForward }}
+              >
+                <Ionicons name="chevron-forward" size={18} color="#ECEFF2" />
+              </Pressable>
+            ) : null}
+            </View>
             {range.from === todayStr() && range.to === todayStr() ? (
               <View style={styles.relPill}>
                 <Text style={styles.relPillText}>Today</Text>
               </View>
             ) : (
-              <Pressable onPress={() => setRange({ from: todayStr(), to: todayStr() })} style={styles.todayLink} hitSlop={8}>
-                <Text style={styles.todayLinkText}>Jump to today</Text>
+              <Pressable onPress={() => setRange({ from: todayStr(), to: todayStr() })} style={styles.linkButton} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.linkText}>Jump to today</Text>
               </Pressable>
             )}
-            {loading ? <ActivityIndicator size="small" color="#4C9A6A" style={{ marginLeft: 'auto' }} /> : null}
           </View>
           <View style={styles.filterRow}>
-            <FilterDropdown label="Plant" allLabel="All plants" value={plant} options={PLANTS} onChange={setPlant} />
+            <FilterDropdown half={!isWide} label="Plant" allLabel="All plants" value={plant} options={PLANTS} onChange={setPlant} />
             <FilterDropdown
+              half={!isWide}
               label="Shift"
               allLabel="All shifts"
               value={shift}
@@ -716,6 +771,7 @@ export default function QualityOverviewScreen() {
               onChange={setShift}
             />
             <FilterDropdown
+              half={!isWide}
               label="Workshop"
               allLabel="All workshops"
               value={workshop}
@@ -726,6 +782,7 @@ export default function QualityOverviewScreen() {
               }}
             />
             <FilterDropdown
+              half={!isWide}
               label="Division"
               allLabel="All divisions"
               value={division}
@@ -733,17 +790,25 @@ export default function QualityOverviewScreen() {
               onChange={setDivision}
               disabled={!showDivision}
             />
+            {activeFilters.length ? (
+              <Pressable onPress={clearFilters} style={styles.linkButton} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.linkText}>Clear filters</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
 
         {loading ? (
           <View style={styles.stateBlock}>
-            <View style={styles.skeletonHero} />
-            <View style={styles.skeletonRow}>
-              <View style={styles.skeletonHalf} />
-              <View style={styles.skeletonHalf} />
+            <View style={[styles.card, styles.skeletonHero]} />
+            <View style={[styles.mainRow, !isWide && styles.mainRowStacked, styles.fullWidth]}>
+              <View style={[styles.card, styles.skeletonHalf, isWide && { flex: 3 }]} />
+              <View style={[styles.card, styles.skeletonHalf, isWide && { flex: 2 }]} />
             </View>
-            <Text style={styles.stateText}>Loading quality report…</Text>
+            <View style={styles.loadingRow}>
+              <ActivityIndicator size="small" color="#4C9A6A" />
+              <Text style={styles.stateText}>Loading quality report…</Text>
+            </View>
           </View>
         ) : loadError ? (
           <View style={styles.stateCard}>
@@ -767,52 +832,53 @@ export default function QualityOverviewScreen() {
             <View style={[styles.stateIcon, { borderColor: '#5C6670', backgroundColor: '#5C667022' }]}>
               <Ionicons name="document-text-outline" size={30} color="#8A96A3" />
             </View>
-            <Text style={styles.stateTitle}>NO QUALITY DATA</Text>
+            <Text style={styles.stateTitle}>{isEmptyPlant ? 'No records match these filters' : 'No rejections recorded'}</Text>
             <Text style={styles.stateText}>
               {isEmptyPlant
                 ? `${records?.length} rejection records exist for this period, but none match ${activeFilters.join(' · ')}.`
                 : 'No quality/rejection records were found for the selected period.'}
             </Text>
             <Text style={styles.stateDate}>{rangeLabel(range)}</Text>
+            {isEmptyPlant ? (
+              <Pressable
+                onPress={clearFilters}
+                style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}
+                accessibilityRole="button"
+              >
+                <Ionicons name="close-circle-outline" size={16} color="#ECEFF2" />
+                <Text style={styles.retryText}>Clear filters</Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : (
           <>
-            {/* ── Total rejections ─────────────────────────────────── */}
-            <View style={styles.heroCard}>
-              <Text style={styles.heroLabel}>TOTAL REJECTIONS</Text>
-              <Text style={styles.heroValue} numberOfLines={1} adjustsFontSizeToFit>
-                {formatInt(summary.totalQty)}
-              </Text>
-              <Text style={styles.heroUnit}>Rejected Parts</Text>
-              <View style={styles.heroFooter}>
-                <View style={styles.heroChip}>
-                  <Ionicons name="calendar-outline" size={13} color="#8A96A3" />
-                  <Text style={styles.heroChipText}>{rangeLabel(range)}</Text>
+            {/* ── Total rejections + the report's summary counts ───── */}
+            <View style={[styles.card, styles.heroCard, isWide && styles.heroCardWide]}>
+              <View style={styles.heroMain}>
+                <Text style={styles.sectionTitle}>Total rejections</Text>
+                <View style={styles.heroFigure}>
+                  <Text style={styles.heroValue}>{formatInt(summary.totalQty)}</Text>
+                  <Text style={styles.heroUnit}>rejected {summary.totalQty === 1 ? 'part' : 'parts'}</Text>
                 </View>
-                {activeFilters.length ? (
-                  <View style={[styles.heroChip, styles.heroChipScoped]}>
-                    <Ionicons name="business-outline" size={13} color="#4C9A6A" />
-                    <Text style={[styles.heroChipText, { color: '#4C9A6A' }]}>{activeFilters.join(' · ')}</Text>
-                  </View>
-                ) : null}
+                {/* The scope makes a filtered total unmistakable. */}
+                <Text style={[styles.heroScope, activeFilters.length > 0 && styles.heroScopeFiltered]}>
+                  {[activeFilters.length ? activeFilters.join(' · ') : 'All plants', rangeLabel(range)].join(' · ')}
+                </Text>
               </View>
-            </View>
-
-            {/* ── Quality Report summary KPIs ──────────────────────── */}
-            <View style={styles.grid}>
-              <KpiTile label="Total Rejection Qty" value={formatInt(summary.totalQty)} color="#D64545" width={kpiWidth} />
-              <KpiTile label="Rejection Records" value={formatInt(summary.totalRecords)} width={kpiWidth} />
-              <KpiTile label="Unique Defects" value={formatInt(summary.uniqueDefects)} width={kpiWidth} />
-              <KpiTile label="Lines Affected" value={formatInt(summary.uniqueLines)} width={kpiWidth} />
-              <KpiTile label="Parts Affected" value={formatInt(summary.uniqueParts)} width={kpiWidth} />
+              <View style={[styles.heroStats, isWide && styles.heroStatsWide]}>
+                <HeroStat label="Records" value={summary.totalRecords} />
+                <HeroStat label="Defect types" value={summary.uniqueDefects} />
+                <HeroStat label="Lines affected" value={summary.uniqueLines} />
+                <HeroStat label="Parts affected" value={summary.uniqueParts} />
+              </View>
             </View>
 
             {/* ── Division ranking + defect donut ──────────────────── */}
             <View style={[styles.mainRow, !isWide && styles.mainRowStacked]}>
               <View style={[styles.block, isWide && { flex: 3 }]}>
                 <View style={styles.blockHeader}>
-                  <Text style={styles.sectionLabel}>REJECTION BY DIVISION</Text>
-                  <Text style={styles.cardMeta}>High → low</Text>
+                  <Text style={styles.sectionTitle}>Rejections by division</Text>
+                  <Text style={styles.cardMeta}>Highest first</Text>
                 </View>
                 {divisions.map((d) => {
                   const open = expanded.has(d.label);
@@ -828,7 +894,7 @@ export default function QualityOverviewScreen() {
                       >
                         <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={18} color="#8A96A3" />
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.divName} numberOfLines={1}>
+                          <Text style={styles.divName} numberOfLines={2}>
                             {d.label}
                           </Text>
                           <Text style={styles.divMeta}>
@@ -840,8 +906,8 @@ export default function QualityOverviewScreen() {
                           <Text style={styles.divQtyUnit}>rejects</Text>
                         </View>
                       </Pressable>
-                      <View style={styles.shareTrack}>
-                        <View style={[styles.shareFill, { width: `${share}%` }]} />
+                      <View style={styles.divBar}>
+                        <ShareBar share={share} />
                       </View>
                       {open ? (
                         <View style={styles.lineList}>
@@ -868,8 +934,8 @@ export default function QualityOverviewScreen() {
               </View>
 
               <View style={[styles.block, isWide && { flex: 2 }]}>
-                <Text style={styles.sectionLabel}>QUALITY TYPE (DEFECT) DISTRIBUTION</Text>
-                <View style={[styles.card, { alignItems: 'center' }]}>
+                <Text style={styles.sectionTitle}>Defect types</Text>
+                <View style={[styles.card, styles.donutCard]}>
                   <PieChart
                     data={donutSlices.map((s) => ({ value: s.qty, color: s.color }))}
                     donut
@@ -878,8 +944,8 @@ export default function QualityOverviewScreen() {
                     innerCircleColor="#1D2329"
                     centerLabelComponent={() => (
                       <View style={{ alignItems: 'center' }}>
-                        <Text style={styles.donutCenterValue}>{formatInt(summary.totalQty)}</Text>
-                        <Text style={styles.donutCenterLabel}>REJECTS</Text>
+                        <Text style={styles.donutCenterValue}>{pct(donutSlices[0]?.qty ?? 0, summary.totalQty)}%</Text>
+                        <Text style={styles.donutCenterLabel}>top defect</Text>
                       </View>
                     )}
                   />
@@ -887,10 +953,10 @@ export default function QualityOverviewScreen() {
                     {donutSlices.map((s) => (
                       <View key={s.label} style={styles.legendRow}>
                         <View style={[styles.legendDot, { backgroundColor: s.color }]} />
-                        <Text style={styles.legendText} numberOfLines={1}>
+                        <Text style={styles.legendText} numberOfLines={2}>
                           {s.label}
                         </Text>
-                        <Text style={styles.legendShare}>{pct(s.qty, summary.totalQty)}%</Text>
+                        <Text style={styles.shareText}>{pct(s.qty, summary.totalQty)}%</Text>
                         <Text style={styles.legendValue}>{formatInt(s.qty)}</Text>
                       </View>
                     ))}
@@ -899,35 +965,37 @@ export default function QualityOverviewScreen() {
               </View>
             </View>
 
-            {/* ── Remaining Quality Report information ─────────────── */}
-            <View style={styles.block}>
-              <Text style={styles.sectionLabel}>MORE FROM THE QUALITY REPORT</Text>
-              <View style={styles.grid}>
-                <RankedCard title="BY REJECTION STAGE" rows={byStage} total={summary.totalQty} width={infoWidth} />
-                <RankedCard title="TOP PARTS" rows={byPart} total={summary.totalQty} limit={5} width={infoWidth} />
-                {!plant && byPlant.length > 1 ? (
-                  <RankedCard title="BY PLANT" rows={byPlant} total={summary.totalQty} width={infoWidth} />
-                ) : null}
-                <RankedCard title="BY WORKSHOP" rows={byWorkshop} total={summary.totalQty} width={infoWidth} />
-                {isMultiDay ? (
-                  <RankedCard title="DAILY REJECTIONS" rows={byDate} total={summary.totalQty} limit={7} width={infoWidth} />
-                ) : null}
-              </View>
+            {/* ── Remaining Quality Report breakdowns ──────────────── */}
+            <View style={styles.grid}>
+              <RankedCard title="By stage" rows={byStage} total={summary.totalQty} basis={infoBasis} />
+              <RankedCard title="Top parts" rows={byPart} total={summary.totalQty} limit={5} basis={infoBasis} />
+              {showPlantCard ? <RankedCard title="By plant" rows={byPlant} total={summary.totalQty} basis={infoBasis} /> : null}
+              <RankedCard title="By workshop" rows={byWorkshop} total={summary.totalQty} basis={infoBasis} />
+              {isMultiDay ? (
+                <RankedCard title="Daily rejections" rows={byDate} total={summary.totalQty} limit={7} limitWord="Latest" basis={infoBasis} />
+              ) : null}
             </View>
 
             {/* ── Latest entries ───────────────────────────────────── */}
             <View style={styles.block}>
               <View style={styles.blockHeader}>
-                <Text style={styles.sectionLabel}>LATEST REJECTION ENTRIES</Text>
-                <Pressable onPress={() => navigation.navigate('QualityAnalysis')} hitSlop={8}>
-                  <Text style={styles.todayLinkText}>Open full Quality Report ›</Text>
+                <Text style={styles.sectionTitle}>Latest entries</Text>
+                <Pressable
+                  onPress={() => navigation.navigate('QualityAnalysis')}
+                  hitSlop={8}
+                  style={styles.linkButton}
+                  accessibilityRole="button"
+                  accessibilityLabel="Open the full Quality Report"
+                >
+                  <Text style={styles.linkText}>Full Quality Report</Text>
+                  <Ionicons name="chevron-forward" size={14} color="#6BA6D8" />
                 </Pressable>
               </View>
               <View style={styles.card}>
                 {recent.map((r, i) => (
                   <View key={r.id} style={[styles.entryRow, i > 0 && styles.rowBorder]}>
                     <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={styles.entryTitle} numberOfLines={1}>
+                      <Text style={styles.entryTitle} numberOfLines={2}>
                         {r.defect || '—'} · {r.lineName || '—'}
                       </Text>
                       <Text style={styles.entryMeta} numberOfLines={2}>
@@ -950,10 +1018,6 @@ export default function QualityOverviewScreen() {
                   </View>
                 ))}
               </View>
-              <Text style={styles.footnote}>
-                Line/part/stage filters, the Pareto chart, every record and Excel export are in
-                Quality Analysis (menu ☰).
-              </Text>
             </View>
           </>
         )}
@@ -1017,62 +1081,75 @@ const styles = StyleSheet.create({
   },
   rolePillText: { color: '#4C9A6A', fontSize: 10, fontWeight: '900', letterSpacing: 1 },
 
-  // Bottom padding clears the dashboard pager's floating page tabs.
-  // Clears the pager's page tabs and the floating Prod AI button (admin).
-  scroll: { paddingHorizontal: 12, paddingTop: 12, paddingBottom: PROD_AI_BUTTON_CLEARANCE, gap: 11 },
-  sectionLabel: { color: '#5C6670', fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
-  block: { gap: 7 },
-  blockHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 7 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  footnote: { color: '#5C6670', fontSize: 10 },
+  // Bottom padding clears the pager's page tabs and the floating Prod AI
+  // button (admin). Capped width keeps cards readable on large monitors.
+  scroll: {
+    width: '100%',
+    maxWidth: 1280,
+    alignSelf: 'center',
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: PROD_AI_BUTTON_CLEARANCE,
+    gap: 12,
+  },
+  fullWidth: { width: '100%' },
+  sectionTitle: { color: '#ECEFF2', fontSize: 14, fontWeight: '700' },
+  block: { gap: 8 },
+  blockHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   rowBorder: { borderTopWidth: 1, borderTopColor: '#2C343C' },
+  linkButton: { flexDirection: 'row', alignItems: 'center', gap: 2, minHeight: 32, paddingHorizontal: 4 },
+  linkText: { color: '#6BA6D8', fontSize: 12.5, fontWeight: '700' },
 
-  // Period
-  dateRow: { flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' },
-  dateButton: {
+  // Toolbar: period + filters
+  toolbar: { gap: 8 },
+  dateRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
+  stepper: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+    flexShrink: 1,
     backgroundColor: '#1D2329',
     borderWidth: 1,
     borderColor: '#2C343C',
     borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    flexShrink: 1,
+    overflow: 'hidden',
   },
-  dateButtonText: { color: '#ECEFF2', fontSize: 14, fontWeight: '700', flexShrink: 1 },
+  stepButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  stepDisabled: { opacity: 0.3 },
+  dateButton: { flexDirection: 'row', alignItems: 'center', gap: 7, height: 40, paddingHorizontal: 12, flexShrink: 1 },
+  dateButtonStepped: { borderLeftWidth: 1, borderRightWidth: 1, borderColor: '#2C343C' },
+  dateButtonText: { color: '#ECEFF2', fontSize: 14, fontWeight: '700', flexShrink: 1, fontVariant: ['tabular-nums'] },
   relPill: {
     borderWidth: 1,
     borderColor: '#4C9A6A',
     backgroundColor: '#4C9A6A22',
     borderRadius: 16,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
   },
-  relPillText: { color: '#4C9A6A', fontSize: 10, fontWeight: '800' },
-  todayLink: { paddingVertical: 3 },
-  todayLinkText: { color: '#3E7CB1', fontSize: 11.5, fontWeight: '700' },
+  relPillText: { color: '#6DBB8B', fontSize: 11.5, fontWeight: '800' },
   presetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  filterRow: { flexDirection: 'row', gap: 6 },
-  filterItem: { flex: 1, minWidth: 0, gap: 3 },
-  filterLabel: { color: '#5C6670', fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+  filterRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  filterLabel: { color: '#8A96A3', fontSize: 12, fontWeight: '600' },
   filterBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 3,
-    height: 38,
-    paddingHorizontal: 7,
+    gap: 6,
+    height: 40,
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 150,
+    paddingHorizontal: 11,
     borderWidth: 1,
     borderColor: '#2C343C',
     backgroundColor: '#1D2329',
-    borderRadius: 9,
+    borderRadius: 10,
   },
-  filterBoxActive: { borderColor: '#4C9A6A', backgroundColor: '#4C9A6A22' },
+  filterBoxHalf: { flexBasis: '40%' },
+  filterBoxTextAlone: { textAlign: 'left' },
+  filterBoxActive: { borderColor: '#4C9A6A', backgroundColor: '#4C9A6A1F' },
   filterBoxDisabled: { opacity: 0.4 },
-  filterBoxText: { flex: 1, minWidth: 0, color: '#8A96A3', fontSize: 11.5, fontWeight: '600' },
-  filterBoxTextActive: { color: '#4C9A6A' },
+  filterBoxText: { flex: 1, color: '#ECEFF2', fontSize: 12.5, fontWeight: '700', textAlign: 'right' },
+  filterOptionTextActive: { color: '#6DBB8B', fontWeight: '700' },
   filterOption: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1096,56 +1173,22 @@ const styles = StyleSheet.create({
   presetChipTextActive: { color: '#4C9A6A' },
 
   // Hero
-  heroCard: {
-    backgroundColor: '#1D2329',
-    borderWidth: 1,
-    borderColor: '#D6454555',
-    borderRadius: 14,
-    paddingVertical: 18,
-    paddingHorizontal: 14,
-    alignItems: 'center',
-  },
-  heroLabel: { color: '#8A96A3', fontSize: 10.5, fontWeight: '900', letterSpacing: 1.6 },
-  heroValue: {
-    color: '#D64545',
-    fontSize: 40,
-    fontWeight: '900',
-    letterSpacing: -1.5,
-    marginTop: 4,
-    fontVariant: ['tabular-nums'],
-  },
-  heroUnit: { color: '#8A96A3', fontSize: 12.5, marginTop: 2 },
-  heroFooter: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6, marginTop: 13 },
-  heroChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#14181C',
-    borderWidth: 1,
-    borderColor: '#2C343C',
-    borderRadius: 16,
-    paddingHorizontal: 7,
-    paddingVertical: 4,
-  },
-  heroChipText: { color: '#8A96A3', fontSize: 10.5, fontWeight: '700' },
-  heroChipScoped: { borderColor: '#4C9A6A', backgroundColor: '#4C9A6A18' },
-
-  // KPI tiles
-  kpiTile: {
-    backgroundColor: '#1D2329',
-    borderWidth: 1,
-    borderColor: '#2C343C',
-    borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 10,
-    minHeight: 63,
-    justifyContent: 'space-between',
-  },
-  kpiLabel: { color: '#8A96A3', fontSize: 10.5, fontWeight: '700' },
-  kpiValue: { color: '#ECEFF2', fontSize: 21, fontWeight: '900', fontVariant: ['tabular-nums'], marginTop: 6 },
+  heroCard: { padding: 16, gap: 16 },
+  heroCardWide: { flexDirection: 'row', alignItems: 'center', padding: 20 },
+  heroMain: { flex: 1 },
+  heroFigure: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 10, marginTop: 6 },
+  heroValue: { color: '#ECEFF2', fontSize: 48, fontWeight: '800', letterSpacing: -1.5, fontVariant: ['tabular-nums'] },
+  heroUnit: { color: '#A3AEB9', fontSize: 14 },
+  heroScope: { color: '#A3AEB9', fontSize: 12, marginTop: 8 },
+  heroScopeFiltered: { color: '#6DBB8B', fontWeight: '700' },
+  heroStats: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 12, borderTopWidth: 1, borderTopColor: '#2C343C', paddingTop: 14 },
+  heroStatsWide: { flex: 1, borderTopWidth: 0, paddingTop: 0, borderLeftWidth: 1, borderLeftColor: '#2C343C', paddingLeft: 20 },
+  heroStat: { width: '50%', gap: 2 },
+  heroStatValue: { color: '#ECEFF2', fontSize: 22, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  heroStatLabel: { color: '#A3AEB9', fontSize: 12 },
 
   // Division ranking + donut
-  mainRow: { flexDirection: 'row', gap: 11, alignItems: 'flex-start' },
+  mainRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
   mainRowStacked: { flexDirection: 'column', alignItems: 'stretch' },
   divCard: {
     backgroundColor: '#1D2329',
@@ -1154,93 +1197,73 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     overflow: 'hidden',
   },
-  divCardOpen: { borderColor: '#D6454555' },
-  divHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderWidth: 0,
-  },
-  divName: { color: '#ECEFF2', fontSize: 14, fontWeight: '900' },
-  divMeta: { color: '#8A96A3', fontSize: 10.5, marginTop: 2 },
-  divQty: { color: '#D64545', fontSize: 17, fontWeight: '900', fontVariant: ['tabular-nums'] },
-  divQtyUnit: { color: '#5C6670', fontSize: 10, fontWeight: '700' },
-  shareTrack: { height: 3, backgroundColor: '#14181C' },
-  shareFill: { height: 3, backgroundColor: '#D64545' },
-  lineList: { paddingHorizontal: 10, paddingLeft: 29, paddingBottom: 3, backgroundColor: '#191E23' },
-  lineRow: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 7 },
-  lineName: { color: '#ECEFF2', fontSize: 12.5, fontWeight: '700' },
-  lineSub: { color: '#8A96A3', fontSize: 10.5, marginTop: 1 },
-  lineQty: { color: '#ECEFF2', fontSize: 14, fontWeight: '900', fontVariant: ['tabular-nums'] },
+  divCardOpen: { borderColor: '#3A434C' },
+  divHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 11, paddingBottom: 9 },
+  divName: { color: '#ECEFF2', fontSize: 14, fontWeight: '700' },
+  divMeta: { color: '#A3AEB9', fontSize: 11.5, marginTop: 2 },
+  divQty: { color: '#ECEFF2', fontSize: 18, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  divQtyUnit: { color: '#A3AEB9', fontSize: 11 },
+  divBar: { paddingHorizontal: 12, paddingBottom: 12 },
+  shareTrack: { height: 5, borderRadius: 3, backgroundColor: '#2C343C', overflow: 'hidden' },
+  shareFill: { height: 5, borderRadius: 3, backgroundColor: '#D64545' },
+  shareText: { color: '#A3AEB9', fontSize: 12, fontVariant: ['tabular-nums'] },
+  lineList: { paddingRight: 12, paddingLeft: 38, paddingVertical: 2, backgroundColor: '#191E23' },
+  lineRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
+  lineName: { color: '#ECEFF2', fontSize: 13, fontWeight: '600' },
+  lineSub: { color: '#A3AEB9', fontSize: 11.5, marginTop: 1 },
+  lineQty: { color: '#ECEFF2', fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
 
   card: {
     backgroundColor: '#1D2329',
     borderWidth: 1,
     borderColor: '#2C343C',
     borderRadius: 12,
-    padding: 10,
+    padding: 14,
   },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
-  cardLabel: { color: '#8A96A3', fontSize: 10, fontWeight: '900', letterSpacing: 1.2 },
-  cardMeta: { color: '#5C6670', fontSize: 10, fontWeight: '700' },
+  cardMeta: { color: '#A3AEB9', fontSize: 11.5 },
 
-  donutCenterValue: { color: '#ECEFF2', fontSize: 22, fontWeight: '900', fontVariant: ['tabular-nums'] },
-  donutCenterLabel: { color: '#8A96A3', fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
-  legend: { alignSelf: 'stretch', marginTop: 11, gap: 6 },
-  legendRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  donutCard: { alignItems: 'center' },
+  donutCenterValue: { color: '#ECEFF2', fontSize: 22, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  donutCenterLabel: { color: '#A3AEB9', fontSize: 11.5 },
+  legend: { alignSelf: 'stretch', marginTop: 14, gap: 8 },
+  legendRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   legendDot: { width: 10, height: 10, borderRadius: 5 },
-  legendText: { color: '#ECEFF2', fontSize: 12, flex: 1 },
-  legendShare: { color: '#5C6670', fontSize: 10.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  legendText: { color: '#ECEFF2', fontSize: 12.5, flex: 1 },
   legendValue: {
     color: '#ECEFF2',
-    fontSize: 12.5,
-    fontWeight: '900',
+    fontSize: 13,
+    fontWeight: '700',
     minWidth: 40,
     textAlign: 'right',
     fontVariant: ['tabular-nums'],
   },
 
   // Ranked cards
-  rankRow: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 6 },
-  rankLabel: { color: '#ECEFF2', fontSize: 12, fontWeight: '600', flex: 1 },
-  rankShare: { color: '#5C6670', fontSize: 10.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  rankCard: { flexGrow: 1, gap: 10 },
+  rankItem: { gap: 5 },
+  rankRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  rankLabel: { color: '#ECEFF2', fontSize: 12.5, flex: 1 },
   rankQty: {
     color: '#ECEFF2',
     fontSize: 13,
-    fontWeight: '900',
+    fontWeight: '700',
     minWidth: 40,
     textAlign: 'right',
     fontVariant: ['tabular-nums'],
   },
 
   // Latest entries
-  entryRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 7 },
-  entryTitle: { color: '#ECEFF2', fontSize: 12.5, fontWeight: '800' },
-  entryMeta: { color: '#8A96A3', fontSize: 10.5 },
-  entryRemarks: { color: '#8A96A3', fontSize: 10.5, fontStyle: 'italic' },
-  entryQty: { color: '#D64545', fontSize: 14.5, fontWeight: '900', fontVariant: ['tabular-nums'] },
+  entryRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9 },
+  entryTitle: { color: '#ECEFF2', fontSize: 13, fontWeight: '700' },
+  entryMeta: { color: '#A3AEB9', fontSize: 11.5 },
+  entryRemarks: { color: '#A3AEB9', fontSize: 11.5, fontStyle: 'italic' },
+  entryQty: { color: '#ECEFF2', fontSize: 15, fontWeight: '800', fontVariant: ['tabular-nums'] },
 
   // Loading / empty / error
-  stateBlock: { gap: 8, alignItems: 'center' },
-  skeletonHero: {
-    width: '100%',
-    height: 120,
-    borderRadius: 14,
-    backgroundColor: '#1D2329',
-    borderWidth: 1,
-    borderColor: '#2C343C',
-  },
-  skeletonRow: { flexDirection: 'row', gap: 8, width: '100%' },
-  skeletonHalf: {
-    flex: 1,
-    height: 90,
-    borderRadius: 14,
-    backgroundColor: '#1D2329',
-    borderWidth: 1,
-    borderColor: '#2C343C',
-  },
+  stateBlock: { gap: 12, alignItems: 'center' },
+  skeletonHero: { width: '100%', height: 150 },
+  skeletonHalf: { height: 200 },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   stateCard: {
     backgroundColor: '#1D2329',
     borderWidth: 1,

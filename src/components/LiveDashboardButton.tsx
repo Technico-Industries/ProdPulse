@@ -14,7 +14,16 @@ function liveDashboardUrl(): string {
   return process.env.EXPO_PUBLIC_LIVE_DASHBOARD_URL?.trim() || '/live-dashboard';
 }
 
-export default function LiveDashboardButton({ size = 40, color = '#ECEFF2' }: { size?: number; color?: string }) {
+export default function LiveDashboardButton({
+  size = 40,
+  color = '#ECEFF2',
+  iconOnly = false,
+}: {
+  size?: number;
+  color?: string;
+  // Drops the text on narrow screens; the accessible name and tooltip stay.
+  iconOnly?: boolean;
+}) {
   if (Platform.OS !== 'web') return null;
   return (
     <Pressable
@@ -41,7 +50,7 @@ export default function LiveDashboardButton({ size = 40, color = '#ECEFF2' }: { 
       }
     >
       <Ionicons name="tv-outline" size={Math.round(size * 0.45)} color={color} />
-      <Text style={{ color, fontSize: 13, fontWeight: '700' }}>Live Dashboard</Text>
+      {iconOnly ? null : <Text style={{ color, fontSize: 13, fontWeight: '700' }}>Live Dashboard</Text>}
     </Pressable>
   );
 }

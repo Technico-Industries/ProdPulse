@@ -51,6 +51,7 @@
     "test:quality": "tsx scripts/testQualityMetrics.ts",
     "test:live-quality": "tsx scripts/testLiveQuality.ts",
     "test:division-quality": "tsx scripts/testDivisionQuality.ts",
+    "test:division-efficiency": "tsx scripts/testDivisionEfficiency.ts",
     "test:downtime": "tsx scripts/testDowntime.ts",
     "test:production-draft": "tsx scripts/testProductionDraft.ts",
     "test:shift-b-overnight": "tsx scripts/testShiftBOvernight.ts",

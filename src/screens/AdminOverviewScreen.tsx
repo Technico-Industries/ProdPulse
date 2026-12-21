@@ -2,8 +2,8 @@
 //
 // Admin MAIN dashboard — a digital production overview for ONE selected day.
 //
-// Deliberately chart-free: big numbers, clean cards, KPI tiles, status
-// chips. The analytics screens (KPIAnalysis / GenerateReport /
+// Deliberately chart-free: production against target, quality, one row of
+// operations tiles, then efficiency per division. Each figure appears once. The analytics screens (KPIAnalysis / GenerateReport /
 // QualityAnalysis) keep their charts; they're reachable from the hamburger
 // drawer (src/components/AppDrawer.tsx).
 //
@@ -65,6 +65,7 @@ import AppDrawer from '../components/AppDrawer';
 import { PROD_AI_BUTTON_CLEARANCE } from '../utils/prodAIPanelLayout';
 import { ADMIN_MENU_ITEMS } from '../constants/adminMenu';
 import { counterQuality } from '../utils/qualityMetrics';
+import { buildDivisionEfficiency } from '../utils/divisionEfficiency';
 import { otHoursTotal } from '../utils/otHours';
 import {
   DowntimeSessionLike,
@@ -134,6 +135,13 @@ function dateStrDaysAgo(days: number) {
   const d = new Date();
   d.setDate(d.getDate() - days);
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+// The day `days` after (or before, if negative) a YYYY-MM-DD date, local time.
+function shiftDateStr(s: string, days: number) {
+  const [y, m, d] = s.split('-').map(Number);
+  const next = new Date(y, m - 1, d + days);
+  return `${next.getFullYear()}-${pad2(next.getMonth() + 1)}-${pad2(next.getDate())}`;
 }
 
 function isValidDateStr(s: string) {
@@ -321,12 +329,12 @@ function FilterChip({
   return (
     <Pressable
       onPress={onPress}
-      style={({ pressed }) => [styles.filterChip, active && styles.filterChipActive, pressed && styles.dateButtonPressed]}
+      style={({ pressed }) => [styles.filterChip, active && styles.filterChipActive, pressed && styles.pressed]}
       accessibilityRole="button"
       accessibilityLabel={`${label}: ${value ?? 'All'}`}
     >
       <Text style={styles.filterChipLabel}>{label}</Text>
-      <Text style={[styles.filterChipValue, active && styles.filterChipValueActive]} numberOfLines={1}>
+      <Text style={styles.filterChipValue} numberOfLines={1}>
         {value ?? 'All'}
       </Text>
       <Ionicons name="chevron-down" size={14} color={active ? '#3E7CB1' : '#8A96A3'} />
@@ -388,24 +396,47 @@ function OptionPickerModal({
   );
 }
 
-// ─── KPI tile ─────────────────────────────────────────────────────────────────
+// ─── Status pill, breakdown line, KPI tile ────────────────────────────────────
+
+function StatusPill({ color, text }: { color: string; text: string }) {
+  return (
+    <View style={[styles.statusPill, { borderColor: color + '66', backgroundColor: color + '1F' }]}>
+      <View style={[styles.statusDot, { backgroundColor: color }]} />
+      <Text style={styles.statusText}>{text}</Text>
+    </View>
+  );
+}
+
+function BreakdownLine({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.breakdownLine}>
+      <Text style={styles.breakdownLabel}>{label}</Text>
+      <Text style={styles.breakdownValue}>{value}</Text>
+    </View>
+  );
+}
 
 function KpiTile({
+  icon,
   label,
   value,
   color,
-  width,
+  basis,
 }: {
+  icon: React.ComponentProps<typeof Ionicons>['name'];
   label: string;
   value: string;
   color?: string;
-  width: string;
+  basis: `${number}%`;
 }) {
   return (
-    <View style={[styles.kpiTile, { width: width as any }]}>
-      <Text style={styles.kpiLabel} numberOfLines={2}>
-        {label}
-      </Text>
+    <View style={[styles.kpiTile, { flexBasis: basis }]}>
+      <View style={styles.kpiLabelRow}>
+        <Ionicons name={icon} size={15} color="#8A96A3" />
+        <Text style={styles.kpiLabel} numberOfLines={2}>
+          {label}
+        </Text>
+      </View>
       <Text style={[styles.kpiValue, color ? { color } : null]} numberOfLines={1} adjustsFontSizeToFit>
         {value}
       </Text>
@@ -747,6 +778,9 @@ export default function AdminOverviewScreen() {
     };
   }, [filteredRecords, filteredSessions, downtimeMinutes]);
 
+  // Same filtered records and formula as the total above, per division.
+  const divisions = useMemo(() => buildDivisionEfficiency(filteredRecords), [filteredRecords]);
+
   // ── Quality — the rejection counter on the same filtered records as
   // production. Every quality/rejection figure on screen reads from this one
   // object, so they always agree with each other.
@@ -757,12 +791,15 @@ export default function AdminOverviewScreen() {
   const pctText = (v: number | null) => (v === null ? '—' : `${v}%`);
   const intText = (v: number | null) => (v === null ? '—' : formatInt(v));
 
-  // ── Responsive tile sizing. Percentage widths inside a wrapping row, so
-  // nothing can overflow horizontally at any breakpoint.
-  // Compact layout: more tiles per row so more of the day fits on screen.
-  const kpiColumns = width >= 1100 ? 6 : width >= 760 ? 4 : width >= 440 ? 3 : 2;
-  const kpiWidth = `${100 / kpiColumns - (kpiColumns === 2 ? 1.6 : 1.2)}%`;
+  // ── Responsive tile sizing. Percentage bases inside a wrapping row; the
+  // tiles grow to fill it, so nothing can overflow at any breakpoint.
+  const kpiColumns = width >= 1100 ? 6 : width >= 440 ? 3 : 2;
+  const kpiBasis = `${Math.floor(88 / kpiColumns)}%` as const;
   const isWide = width >= 760;
+  const isNarrow = width < 480;
+  const hasTarget = metrics.plannedTotal > 0;
+  // YYYY-MM-DD strings compare in date order. No stepping into the future.
+  const canStepForward = selectedDate < todayStr();
 
   // `prefsLoaded` keeps the skeleton up until the saved selection has been
   // restored, so the first paint is already the right date and filters.
@@ -773,6 +810,11 @@ export default function AdminOverviewScreen() {
   const isEmptyDay = ready && records.length === 0;
   const isEmptyFiltered = ready && records.length > 0 && filteredRecords.length === 0;
   const activeFilterCount = [plant, workshop, division].filter(Boolean).length;
+  const clearFilters = () => {
+    setPlant(null);
+    setWorkshop(null);
+    setDivision(null);
+  };
 
   return (
     <View style={styles.root}>
@@ -789,10 +831,10 @@ export default function AdminOverviewScreen() {
         </Pressable>
         <View style={{ flex: 1 }}>
           <Text style={styles.brand}>ProdPulse</Text>
-          <Text style={styles.brandSub}>Production Overview</Text>
+          <Text style={styles.brandSub} numberOfLines={1}>Production Overview</Text>
         </View>
         <WebRefreshButton onRefresh={onRefresh} refreshing={refreshing} />
-        <LiveDashboardButton />
+        <LiveDashboardButton iconOnly={isNarrow} />
         <View style={styles.rolePill}>
           <Text style={styles.rolePillText}>ADMIN</Text>
         </View>
@@ -804,20 +846,40 @@ export default function AdminOverviewScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#3E7CB1" colors={['#3E7CB1']} />}
       >
-        {/* ── Date selector ──────────────────────────────────────────── */}
-        <View style={styles.dateBlock}>
-          <Text style={styles.sectionLabel}>DATE</Text>
-          <View style={styles.dateRow}>
-            <Pressable
-              onPress={() => setPickerOpen(true)}
-              style={({ pressed }) => [styles.dateButton, pressed && styles.dateButtonPressed]}
-              accessibilityRole="button"
-              accessibilityLabel={`Change date, currently ${prettyDate(selectedDate)}`}
-            >
-              <Ionicons name="calendar-outline" size={16} color="#3E7CB1" />
-              <Text style={styles.dateButtonText}>{prettyDate(selectedDate)}</Text>
-              <Ionicons name="chevron-down" size={16} color="#8A96A3" />
-            </Pressable>
+        {/* ── Toolbar: day stepper + Plant / Workshop / Division ───────── */}
+        {/* Filters are applied client-side over the day's single fetch —
+            changing one never triggers another Firestore read. */}
+        <View style={styles.toolbar}>
+          <View style={[styles.dateRow, !isWide && styles.fullWidth]}>
+            <View style={styles.stepper}>
+              <Pressable
+                onPress={() => setSelectedDate(shiftDateStr(selectedDate, -1))}
+                style={({ pressed }) => [styles.stepButton, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel="Previous day"
+              >
+                <Ionicons name="chevron-back" size={18} color="#ECEFF2" />
+              </Pressable>
+              <Pressable
+                onPress={() => setPickerOpen(true)}
+                style={({ pressed }) => [styles.dateButton, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel={`Change date, currently ${prettyDate(selectedDate)}`}
+              >
+                <Ionicons name="calendar-outline" size={16} color="#3E7CB1" />
+                <Text style={styles.dateButtonText}>{prettyDate(selectedDate)}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setSelectedDate(shiftDateStr(selectedDate, 1))}
+                disabled={!canStepForward}
+                style={({ pressed }) => [styles.stepButton, pressed && styles.pressed, !canStepForward && styles.stepDisabled]}
+                accessibilityRole="button"
+                accessibilityLabel="Next day"
+                accessibilityState={{ disabled: !canStepForward }}
+              >
+                <Ionicons name="chevron-forward" size={18} color="#ECEFF2" />
+              </Pressable>
+            </View>
             {/* Same as Quality Overview: "Today" pill on today, otherwise a
                 "Jump to today" link (including on Yesterday). */}
             {selectedDate === todayStr() ? (
@@ -825,36 +887,13 @@ export default function AdminOverviewScreen() {
                 <Text style={styles.relPillText}>Today</Text>
               </View>
             ) : (
-              <Pressable onPress={() => setSelectedDate(todayStr())} style={styles.todayLink} hitSlop={8}>
-                <Text style={styles.todayLinkText}>Jump to today</Text>
+              <Pressable onPress={() => setSelectedDate(todayStr())} style={styles.linkButton} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.linkText}>Jump to today</Text>
               </Pressable>
             )}
-            {busy ? (
-              <ActivityIndicator size="small" color="#3E7CB1" style={{ marginLeft: 'auto' }} />
-            ) : null}
           </View>
-        </View>
 
-        {/* ── Plant / Workshop / Division ────────────────────────────── */}
-        {/* Applied client-side over the day's single fetch — changing one
-            never triggers another Firestore read. */}
-        <View style={styles.dateBlock}>
-          <View style={styles.kpiHeader}>
-            <Text style={styles.sectionLabel}>FILTERS</Text>
-            {activeFilterCount > 0 ? (
-              <Pressable
-                onPress={() => {
-                  setPlant(null);
-                  setWorkshop(null);
-                  setDivision(null);
-                }}
-                hitSlop={8}
-              >
-                <Text style={styles.todayLinkText}>Clear all</Text>
-              </Pressable>
-            ) : null}
-          </View>
-          <View style={styles.filterRow}>
+          <View style={[styles.filterRow, !isWide && styles.fullWidth]}>
             <FilterChip label="Plant" value={plant} onPress={() => setOpenFilter('plant')} />
             <FilterChip label="Workshop" value={workshop} onPress={() => setOpenFilter('workshop')} />
             {/* Division only exists under Assembly — same rule as the
@@ -862,18 +901,25 @@ export default function AdminOverviewScreen() {
             {isAssemblyWorkshop(workshop) ? (
               <FilterChip label="Division" value={division} onPress={() => setOpenFilter('division')} />
             ) : null}
+            {activeFilterCount > 0 ? (
+              <Pressable onPress={clearFilters} style={styles.linkButton} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.linkText}>Clear filters</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
 
         {busy ? (
           /* ── Loading skeleton ─────────────────────────────────────── */
           <View style={styles.stateBlock}>
-            <View style={styles.skeletonHero} />
-            <View style={styles.skeletonRow}>
-              <View style={styles.skeletonHalf} />
-              <View style={styles.skeletonHalf} />
+            <View style={[styles.topRow, !isWide && styles.topRowStacked, styles.fullWidth]}>
+              <View style={[styles.card, styles.skeleton, isWide && styles.heroWide]} />
+              <View style={[styles.card, styles.skeleton, isWide && styles.qualityWide]} />
             </View>
-            <Text style={styles.stateText}>Loading production data…</Text>
+            <View style={styles.loadingRow}>
+              <ActivityIndicator size="small" color="#3E7CB1" />
+              <Text style={styles.stateText}>Loading production data…</Text>
+            </View>
           </View>
         ) : loadError ? (
           /* ── Error state ──────────────────────────────────────────── */
@@ -919,11 +965,7 @@ export default function AdminOverviewScreen() {
               {[plant, workshop, division].filter(Boolean).join(' · ')}.
             </Text>
             <Pressable
-              onPress={() => {
-                setPlant(null);
-                setWorkshop(null);
-                setDivision(null);
-              }}
+              onPress={clearFilters}
               style={({ pressed }) => [styles.retryButton, pressed && styles.dateButtonPressed]}
               accessibilityRole="button"
               accessibilityLabel="Clear filters"
@@ -934,205 +976,163 @@ export default function AdminOverviewScreen() {
           </View>
         ) : (
           <>
-            {/* ── Hero: total production ───────────────────────────── */}
-            <View style={styles.heroCard}>
-              <Text style={styles.heroLabel}>TOTAL PRODUCTION</Text>
-              <Text style={styles.heroValue} numberOfLines={1} adjustsFontSizeToFit>
-                {formatInt(metrics.totalProduction)}
-              </Text>
-              <Text style={styles.heroUnit}>Parts Produced</Text>
+            <View style={[styles.topRow, !isWide && styles.topRowStacked]}>
+              {/* ── Hero: production against target ─────────────────── */}
+              <View style={[styles.card, isWide && styles.heroWide]}>
+                <View style={styles.cardHeader}>
+                  <Text style={styles.cardTitle}>Total production</Text>
+                  <StatusPill
+                    color={hasTarget ? efficiencyColor(metrics.efficiency) : '#8A96A3'}
+                    text={
+                      !hasTarget
+                        ? 'No target'
+                        : metrics.efficiency >= 85
+                        ? 'On target'
+                        : metrics.efficiency >= 60
+                        ? 'Below target'
+                        : 'Critical shortfall'
+                    }
+                  />
+                </View>
 
-              <View style={styles.heroFooter}>
-                <View style={styles.heroChip}>
-                  <Ionicons name="git-branch-outline" size={13} color="#8A96A3" />
-                  <Text style={styles.heroChipText}>
-                    {metrics.linesRunning} {metrics.linesRunning === 1 ? 'line' : 'lines'}
+                <View style={styles.heroFigure}>
+                  <Text style={styles.heroValue}>{formatInt(metrics.totalProduction)}</Text>
+                  <Text style={styles.heroTarget}>
+                    {hasTarget ? `of ${formatInt(metrics.plannedTotal)} target parts` : 'parts produced'}
                   </Text>
                 </View>
-                <View style={styles.heroChip}>
-                  <Ionicons name="time-outline" size={13} color="#8A96A3" />
-                  <Text style={styles.heroChipText}>
-                    {metrics.shifts.length ? `Shift ${metrics.shifts.join(' + ')}` : 'No shift'}
-                  </Text>
-                </View>
-                <View style={styles.heroChip}>
-                  <Ionicons name="layers-outline" size={13} color="#8A96A3" />
-                  <Text style={styles.heroChipText}>{metrics.recordCount} records</Text>
-                </View>
-                {/* Makes a filtered total unmistakable — without this a
-                    scoped number reads as the whole plant's output. */}
-                {activeFilterCount > 0 ? (
-                  <View style={[styles.heroChip, styles.heroChipScoped]}>
-                    <Ionicons name="funnel-outline" size={13} color="#3E7CB1" />
-                    <Text style={[styles.heroChipText, { color: '#3E7CB1' }]}>
-                      {[plant, workshop, division].filter(Boolean).join(' · ')}
-                    </Text>
+
+                {/* Achievement and Efficiency are one and the same figure in
+                    ProdPulse (actual ÷ target), so it is shown once, under
+                    both names. */}
+                {hasTarget ? (
+                  <View style={styles.progressBlock}>
+                    <View
+                      style={styles.progressTrack}
+                      accessibilityRole="progressbar"
+                      accessibilityLabel="Production against target"
+                      accessibilityValue={{ min: 0, max: 100, now: Math.min(100, Math.round(metrics.efficiency)) }}
+                    >
+                      <View
+                        style={[
+                          styles.progressFill,
+                          {
+                            width: `${Math.min(100, Math.max(0, metrics.efficiency))}%`,
+                            backgroundColor: efficiencyColor(metrics.efficiency),
+                          },
+                        ]}
+                      />
+                    </View>
+                    <View style={styles.progressCaption}>
+                      <Text style={styles.captionText}>Achievement / Efficiency</Text>
+                      <Text style={styles.captionValue}>{metrics.efficiency}%</Text>
+                    </View>
                   </View>
+                ) : null}
+
+                {/* The scope makes a filtered total unmistakable — without
+                    it the number reads as the whole company's output. */}
+                <Text style={[styles.heroScope, activeFilterCount > 0 && styles.heroScopeFiltered]}>
+                  {activeFilterCount > 0 ? [plant, workshop, division].filter(Boolean).join(' · ') : 'All plants'}
+                  {metrics.shifts.length ? ` · Shift ${metrics.shifts.join(' + ')}` : ''}
+                  {` · ${metrics.recordCount} ${metrics.recordCount === 1 ? 'record' : 'records'}`}
+                </Text>
+              </View>
+
+              {/* ── Quality and rejection ───────────────────────────── */}
+              <View style={[styles.card, isWide && styles.qualityWide]}>
+                <View style={styles.cardHeader}>
+                  <Text style={styles.cardTitle}>First pass quality</Text>
+                  <StatusPill
+                    color={qualityColor}
+                    text={
+                      quality.rejectionPct === null
+                        ? qcUnavailable
+                          ? 'No rejection data'
+                          : 'No parts inspected'
+                        : quality.rejectionPct <= 2
+                        ? 'Quality stable'
+                        : quality.rejectionPct <= 5
+                        ? 'Quality watch'
+                        : 'Quality alert'
+                    }
+                  />
+                </View>
+                <Text style={[styles.qualityValue, { color: qualityColor }]}>{pctText(quality.qualityPct)}</Text>
+                <View style={styles.breakdown}>
+                  <BreakdownLine label="Rejected parts" value={intText(quality.rejectedParts)} />
+                  <BreakdownLine label="Rejection rate" value={pctText(quality.rejectionPct)} />
+                  <BreakdownLine label="Good parts" value={qcUnavailable ? '—' : formatInt(quality.goodParts)} />
+                  <BreakdownLine label="Total inspected" value={intText(quality.inspectedParts)} />
+                </View>
+                {qcUnavailable || quality.legacyRecords > 0 ? (
+                  <Text style={styles.note}>
+                    {qcUnavailable
+                      ? 'These records have no rejection counter.'
+                      : `${quality.legacyRecords} older ${quality.legacyRecords === 1 ? 'slot' : 'slots'} without a rejection counter not included.`}
+                  </Text>
                 ) : null}
               </View>
             </View>
 
-            {/* ── Quality + Rejection ──────────────────────────────── */}
-            <View style={[styles.duoRow, !isWide && styles.duoRowStacked]}>
-              <View style={[styles.duoCard, { borderColor: qualityColor + '55' }]}>
-                <Text style={styles.duoLabel}>QUALITY</Text>
-                <Text
-                  style={[styles.duoValue, { color: qualityColor }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                >
-                  {pctText(quality.qualityPct)}
-                </Text>
-                <Text style={styles.duoUnit}>
-                  {qcUnavailable
-                    ? 'No rejection counter on these records'
-                    : quality.legacyRecords > 0
-                    ? `First Pass Quality · ${quality.legacyRecords} legacy ${quality.legacyRecords === 1 ? 'slot' : 'slots'} excluded`
-                    : 'First Pass Quality'}
-                </Text>
-                <View style={styles.duoBreakdown}>
-                  <View style={styles.duoLine}>
-                    <Text style={styles.duoLineLabel}>Good Parts (produced)</Text>
-                    <Text style={[styles.duoLineValue, { color: '#4C9A6A' }]}>
-                      {formatInt(quality.goodParts)}
-                    </Text>
-                  </View>
-                  <View style={styles.duoLine}>
-                    <Text style={styles.duoLineLabel}>Rejected Parts</Text>
-                    <Text style={styles.duoLineValue}>{intText(quality.rejectedParts)}</Text>
-                  </View>
-                  <View style={styles.duoLine}>
-                    <Text style={styles.duoLineLabel}>Total Inspected</Text>
-                    <Text style={styles.duoLineValue}>{intText(quality.inspectedParts)}</Text>
-                  </View>
-                </View>
-              </View>
-
-              <View style={[styles.duoCard, { borderColor: '#D6454555' }]}>
-                <Text style={styles.duoLabel}>REJECTION</Text>
-                <Text style={[styles.duoValue, { color: qcUnavailable ? '#8A96A3' : '#D64545' }]} numberOfLines={1} adjustsFontSizeToFit>
-                  {intText(quality.rejectedParts)}
-                </Text>
-                <Text style={styles.duoUnit}>Parts Rejected (Record Production)</Text>
-                <View style={styles.duoBreakdown}>
-                  <View style={styles.duoLine}>
-                    <Text style={styles.duoLineLabel}>Rejection %</Text>
-                    <Text style={[styles.duoLineValue, { color: qualityColor }]}>
-                      {pctText(quality.rejectionPct)}
-                    </Text>
-                  </View>
-                  <View style={styles.duoLine}>
-                    <Text style={styles.duoLineLabel}>Loss Parts</Text>
-                    <Text style={styles.duoLineValue}>{formatInt(metrics.lossParts)}</Text>
-                  </View>
-                  <View style={styles.duoLine}>
-                    <Text style={styles.duoLineLabel}>Downtime</Text>
-                    <Text style={styles.duoLineValue}>{formatMinutes(metrics.downtimeMinutes)}</Text>
-                  </View>
-                </View>
-              </View>
+            {/* ── Losses, lines and manpower ─────────────────────────── */}
+            <Text style={styles.sectionTitle}>Operations</Text>
+            <View style={styles.kpiGrid}>
+              <KpiTile
+                icon="pause-circle-outline"
+                label="Downtime"
+                value={formatMinutes(metrics.downtimeMinutes)}
+                color={metrics.downtimeMinutes > 0 ? '#F2A93B' : undefined}
+                basis={kpiBasis}
+              />
+              <KpiTile icon="trending-down-outline" label="Loss parts" value={formatInt(metrics.lossParts)} basis={kpiBasis} />
+              <KpiTile icon="git-branch-outline" label="Lines running" value={`${metrics.linesRunning}`} basis={kpiBasis} />
+              <KpiTile icon="speedometer-outline" label="PCS / man-hour" value={`${metrics.pcsPerManHour}`} basis={kpiBasis} />
+              <KpiTile icon="people-outline" label="Operator hours" value={`${metrics.operatorHours} h`} basis={kpiBasis} />
+              <KpiTile
+                icon="time-outline"
+                label={metrics.ot.lineShifts > 0 ? `OT hours · ${metrics.ot.lineShifts} line${metrics.ot.lineShifts === 1 ? '' : 's'}` : 'OT hours'}
+                value={`${metrics.ot.hours} h`}
+                color={metrics.ot.hours > 0 ? '#F2A93B' : undefined}
+                basis={kpiBasis}
+              />
             </View>
 
-            {/* ── Daily KPIs ───────────────────────────────────────── */}
-            <View style={styles.kpiBlock}>
-              <View style={styles.kpiHeader}>
-                <Text style={styles.sectionLabel}>DAILY KPIs</Text>
-                <Text style={styles.kpiHeaderDate}>{prettyDate(selectedDate)}</Text>
-              </View>
-
-              <View style={styles.kpiGrid}>
-                <KpiTile label="Production Target" value={formatInt(metrics.plannedTotal)} width={kpiWidth} />
-                <KpiTile label="Actual Production" value={formatInt(metrics.totalProduction)} width={kpiWidth} />
-                <KpiTile
-                  label="Achievement"
-                  value={`${metrics.efficiency}%`}
-                  color={efficiencyColor(metrics.efficiency)}
-                  width={kpiWidth}
-                />
-                <KpiTile
-                  label="Efficiency"
-                  value={`${metrics.efficiency}%`}
-                  color={efficiencyColor(metrics.efficiency)}
-                  width={kpiWidth}
-                />
-                <KpiTile
-                  label="Quality"
-                  value={pctText(quality.qualityPct)}
-                  color={quality.qualityPct === null ? undefined : qualityColor}
-                  width={kpiWidth}
-                />
-                <KpiTile
-                  label="Rejection"
-                  value={intText(quality.rejectedParts)}
-                  color={(quality.rejectedParts ?? 0) > 0 ? '#D64545' : undefined}
-                  width={kpiWidth}
-                />
-                <KpiTile
-                  label="Downtime"
-                  value={formatMinutes(metrics.downtimeMinutes)}
-                  color={metrics.downtimeMinutes > 0 ? '#F2A93B' : undefined}
-                  width={kpiWidth}
-                />
-                <KpiTile label="Loss Parts" value={formatInt(metrics.lossParts)} width={kpiWidth} />
-                <KpiTile label="PCS / Man-Hour" value={`${metrics.pcsPerManHour}`} width={kpiWidth} />
-                <KpiTile label="Operator Hours" value={`${metrics.operatorHours}`} width={kpiWidth} />
-                <KpiTile label="Lines Running" value={`${metrics.linesRunning}`} width={kpiWidth} />
-                <KpiTile
-                  label={metrics.ot.lineShifts > 0 ? `OT Hours · ${metrics.ot.lineShifts} line${metrics.ot.lineShifts === 1 ? '' : 's'}` : 'OT Hours'}
-                  value={`${metrics.ot.hours} h`}
-                  color={metrics.ot.hours > 0 ? '#F2A93B' : undefined}
-                  width={kpiWidth}
-                />
-              </View>
-
-              {/* Achievement and Efficiency are one and the same figure in
-                  ProdPulse (actual ÷ target) — shown under both names only
-                  because both labels are already used across the existing
-                  report screens. */}
-              <Text style={styles.kpiFootnote}>
-                Achievement and Efficiency are the same ProdPulse figure: actual ÷ target.
-              </Text>
+            {/* ── Division-wise efficiency, lowest first ─────────────── */}
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Division-wise efficiency</Text>
+              <Text style={styles.captionText}>Lowest first</Text>
             </View>
-
-            {/* ── Status strip ─────────────────────────────────────── */}
-            <View style={styles.statusRow}>
-              <View style={styles.statusItem}>
-                <View style={[styles.statusDot, { backgroundColor: efficiencyColor(metrics.efficiency) }]} />
-                <Text style={styles.statusText}>
-                  {metrics.efficiency >= 85
-                    ? 'On target'
-                    : metrics.efficiency >= 60
-                    ? 'Below target'
-                    : 'Critical shortfall'}
-                </Text>
-              </View>
-              <View style={styles.statusItem}>
-                <View style={[styles.statusDot, { backgroundColor: qualityColor }]} />
-                <Text style={styles.statusText}>
-                  {quality.rejectionPct === null
-                    ? qcUnavailable
-                      ? 'No rejection data'
-                      : 'No parts inspected'
-                    : quality.rejectionPct <= 2
-                    ? 'Quality stable'
-                    : quality.rejectionPct <= 5
-                    ? 'Quality watch'
-                    : 'Quality alert'}
-                </Text>
-              </View>
-              <View style={styles.statusItem}>
-                <View
-                  style={[
-                    styles.statusDot,
-                    { backgroundColor: metrics.downtimeMinutes > 0 ? '#F2A93B' : '#4C9A6A' },
-                  ]}
-                />
-                <Text style={styles.statusText}>
-                  {metrics.downtimeMinutes > 0
-                    ? `${formatMinutes(metrics.downtimeMinutes)} downtime`
-                    : 'No downtime logged'}
-                </Text>
-              </View>
+            <View style={styles.divisionGrid}>
+              {divisions.map((d) => {
+                const color = d.efficiency === null ? '#8A96A3' : efficiencyColor(d.efficiency);
+                return (
+                  <View key={d.key} style={[styles.divisionCard, { width: isWide ? '49.6%' : '100%' }]}>
+                    <View style={styles.divisionTop}>
+                      <View style={styles.divisionName}>
+                        <Text style={styles.divisionLabel}>{d.label}</Text>
+                        <Text style={styles.divisionDetail}>
+                          {[d.detail, `${d.lineCount} ${d.lineCount === 1 ? 'line' : 'lines'}`].filter(Boolean).join(' · ')}
+                        </Text>
+                      </View>
+                      <Text style={[styles.divisionPct, { color }]}>{pctText(d.efficiency)}</Text>
+                    </View>
+                    <View style={styles.divisionTrack}>
+                      <View
+                        style={[
+                          styles.progressFill,
+                          { width: `${Math.min(100, Math.max(0, d.efficiency ?? 0))}%`, backgroundColor: color },
+                        ]}
+                      />
+                    </View>
+                    <Text style={styles.divisionParts}>
+                      {d.target > 0
+                        ? `${formatInt(d.produced)} of ${formatInt(d.target)} target parts`
+                        : `${formatInt(d.produced)} parts produced · no target`}
+                    </Text>
+                  </View>
+                );
+              })}
             </View>
           </>
         )}
@@ -1216,101 +1216,123 @@ const styles = StyleSheet.create({
   rolePillText: { color: '#3E7CB1', fontSize: 10, fontWeight: '900', letterSpacing: 1 },
 
   // Bottom padding clears the dashboard pager's floating page tabs and the
-  // floating Prod AI button above them.
-  scroll: { paddingHorizontal: 12, paddingTop: 12, paddingBottom: PROD_AI_BUTTON_CLEARANCE, gap: 11 },
+  // floating Prod AI button above them. Capped width keeps cards readable on
+  // large monitors.
+  scroll: {
+    width: '100%',
+    maxWidth: 1280,
+    alignSelf: 'center',
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: PROD_AI_BUTTON_CLEARANCE,
+    gap: 12,
+  },
+  fullWidth: { width: '100%' },
+  pressed: { backgroundColor: '#2C343C' },
 
-  sectionLabel: { color: '#5C6670', fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
-
-  // Date selector
-  dateBlock: { gap: 6 },
-  dateRow: { flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' },
-  dateButton: {
+  // Toolbar: day stepper + filters
+  toolbar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  dateRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
+  stepper: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
     backgroundColor: '#1D2329',
     borderWidth: 1,
     borderColor: '#2C343C',
     borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    overflow: 'hidden',
+  },
+  stepButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  stepDisabled: { opacity: 0.3 },
+  dateButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    height: 40,
+    paddingHorizontal: 12,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: '#2C343C',
   },
   dateButtonPressed: { backgroundColor: '#242B32', borderColor: '#3A434C' },
-  dateButtonText: { color: '#ECEFF2', fontSize: 14, fontWeight: '700' },
+  dateButtonText: { color: '#ECEFF2', fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
   relPill: {
     borderWidth: 1,
     borderColor: '#4C9A6A',
     backgroundColor: '#4C9A6A22',
     borderRadius: 16,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
   },
-  relPillText: { color: '#4C9A6A', fontSize: 10, fontWeight: '800' },
-  todayLink: { paddingVertical: 3 },
-  todayLinkText: { color: '#3E7CB1', fontSize: 11.5, fontWeight: '700' },
+  relPillText: { color: '#6DBB8B', fontSize: 11.5, fontWeight: '800' },
+  linkButton: { height: 40, justifyContent: 'center', paddingHorizontal: 4 },
+  linkText: { color: '#6BA6D8', fontSize: 12.5, fontWeight: '700' },
 
-  // Hero
-  heroCard: {
+  // Cards
+  topRow: { flexDirection: 'row', gap: 12 },
+  topRowStacked: { flexDirection: 'column' },
+  card: {
     backgroundColor: '#1D2329',
     borderWidth: 1,
     borderColor: '#2C343C',
     borderRadius: 14,
-    paddingVertical: 18,
-    paddingHorizontal: 14,
-    alignItems: 'center',
+    padding: 16,
   },
-  heroLabel: { color: '#8A96A3', fontSize: 10.5, fontWeight: '900', letterSpacing: 1.6 },
-  heroValue: {
-    color: '#ECEFF2',
-    fontSize: 40,
-    fontWeight: '900',
-    letterSpacing: -1.5,
-    marginTop: 4,
-    fontVariant: ['tabular-nums'],
-  },
-  heroUnit: { color: '#8A96A3', fontSize: 12.5, marginTop: 2 },
-  heroFooter: {
+  heroWide: { flex: 3, padding: 20 },
+  qualityWide: { flex: 2, padding: 20 },
+  cardHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  cardTitle: { color: '#ECEFF2', fontSize: 14, fontWeight: '700' },
+  statusPill: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
+    alignItems: 'center',
     gap: 6,
-    marginTop: 13,
-  },
-  heroChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#14181C',
     borderWidth: 1,
-    borderColor: '#2C343C',
     borderRadius: 16,
-    paddingHorizontal: 7,
+    paddingHorizontal: 9,
     paddingVertical: 4,
   },
-  heroChipText: { color: '#8A96A3', fontSize: 10.5, fontWeight: '700' },
-  heroChipScoped: { borderColor: '#3E7CB1', backgroundColor: '#3E7CB118' },
+  statusDot: { width: 7, height: 7, borderRadius: 4 },
+  statusText: { color: '#ECEFF2', fontSize: 11.5, fontWeight: '700' },
+
+  // Hero
+  heroFigure: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 10, marginTop: 10 },
+  heroValue: { color: '#ECEFF2', fontSize: 48, fontWeight: '800', letterSpacing: -1.5, fontVariant: ['tabular-nums'] },
+  heroTarget: { color: '#A3AEB9', fontSize: 14, fontVariant: ['tabular-nums'] },
+  progressBlock: { marginTop: 14, gap: 8 },
+  progressTrack: { height: 10, borderRadius: 5, backgroundColor: '#2C343C', overflow: 'hidden' },
+  progressFill: { height: '100%', borderRadius: 5 },
+  progressCaption: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 },
+  captionText: { color: '#A3AEB9', fontSize: 12.5 },
+  captionValue: { color: '#ECEFF2', fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  heroScope: { color: '#A3AEB9', fontSize: 12, marginTop: 14 },
+  heroScopeFiltered: { color: '#6BA6D8', fontWeight: '700' },
+
+  // Quality
+  qualityValue: { fontSize: 34, fontWeight: '800', letterSpacing: -0.8, marginTop: 8, fontVariant: ['tabular-nums'] },
+  breakdown: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#2C343C', gap: 7 },
+  breakdownLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  breakdownLabel: { color: '#A3AEB9', fontSize: 12.5, flexShrink: 1 },
+  breakdownValue: { color: '#ECEFF2', fontSize: 13.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  note: { color: '#A3AEB9', fontSize: 11.5, marginTop: 10 },
 
   // Plant / Workshop / Division filter chips
-  filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  filterRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   filterChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
+    height: 40,
     backgroundColor: '#1D2329',
     borderWidth: 1,
     borderColor: '#2C343C',
     borderRadius: 10,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
+    paddingHorizontal: 11,
     flexGrow: 1,
     flexShrink: 1,
     minWidth: 150,
-    maxWidth: 260,
   },
-  filterChipActive: { borderColor: '#3E7CB155', backgroundColor: '#3E7CB112' },
-  filterChipLabel: { color: '#5C6670', fontSize: 10, fontWeight: '800', letterSpacing: 0.6 },
-  filterChipValue: { color: '#8A96A3', fontSize: 12, fontWeight: '700', flex: 1, textAlign: 'right' },
-  filterChipValueActive: { color: '#ECEFF2' },
+  filterChipActive: { borderColor: '#3E7CB1', backgroundColor: '#3E7CB11F' },
+  filterChipLabel: { color: '#8A96A3', fontSize: 12, fontWeight: '600' },
+  filterChipValue: { color: '#ECEFF2', fontSize: 12.5, fontWeight: '700', flex: 1, textAlign: 'right' },
 
   // Option list inside the filter modal
   optionList: { maxHeight: 300 },
@@ -1329,96 +1351,46 @@ const styles = StyleSheet.create({
   optionText: { color: '#8A96A3', fontSize: 13, fontWeight: '600' },
   optionTextActive: { color: '#ECEFF2', fontWeight: '800' },
 
-  // Quality / Rejection pair
-  duoRow: { flexDirection: 'row', gap: 8 },
-  duoRowStacked: { flexDirection: 'column' },
-  duoCard: {
-    flex: 1,
-    backgroundColor: '#1D2329',
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 13,
-  },
-  duoLabel: { color: '#8A96A3', fontSize: 10, fontWeight: '900', letterSpacing: 1.4 },
-  duoValue: {
-    fontSize: 27,
-    fontWeight: '900',
-    marginTop: 4,
-    letterSpacing: -0.8,
-    fontVariant: ['tabular-nums'],
-  },
-  duoUnit: { color: '#8A96A3', fontSize: 11.5, marginTop: 1 },
-  duoBreakdown: {
-    marginTop: 10,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#2C343C',
-    gap: 5,
-  },
-  duoLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 7 },
-  duoLineLabel: { color: '#8A96A3', fontSize: 11.5, flexShrink: 1 },
-  duoLineValue: { color: '#ECEFF2', fontSize: 12.5, fontWeight: '800', fontVariant: ['tabular-nums'] },
-
-  // KPI grid
-  kpiBlock: { gap: 7 },
-  kpiHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  kpiHeaderDate: { color: '#5C6670', fontSize: 10.5, fontWeight: '700' },
-  kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  // KPI grid — six tiles at 2 / 3 / 6 per row, so every row is full
+  sectionTitle: { color: '#ECEFF2', fontSize: 14, fontWeight: '700', marginTop: 4 },
+  kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   kpiTile: {
+    flexGrow: 1,
     backgroundColor: '#1D2329',
     borderWidth: 1,
     borderColor: '#2C343C',
     borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 10,
-    minHeight: 63,
+    padding: 12,
+    minHeight: 78,
     justifyContent: 'space-between',
   },
-  kpiLabel: { color: '#8A96A3', fontSize: 10.5, fontWeight: '700' },
-  kpiValue: {
-    color: '#ECEFF2',
-    fontSize: 21,
-    fontWeight: '900',
-    fontVariant: ['tabular-nums'],
-    marginTop: 6,
-  },
-  kpiFootnote: { color: '#5C6670', fontSize: 10, marginTop: 2 },
+  kpiLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  kpiLabel: { color: '#A3AEB9', fontSize: 12, fontWeight: '600', flexShrink: 1 },
+  kpiValue: { color: '#ECEFF2', fontSize: 22, fontWeight: '800', fontVariant: ['tabular-nums'], marginTop: 8 },
 
-  // Status strip
-  statusRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
+  // Division-wise efficiency
+  sectionHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
+  divisionGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 8 },
+  divisionCard: {
     backgroundColor: '#1D2329',
     borderWidth: 1,
     borderColor: '#2C343C',
     borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    padding: 12,
+    gap: 8,
   },
-  statusItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  statusDot: { width: 8, height: 8, borderRadius: 4 },
-  statusText: { color: '#8A96A3', fontSize: 11.5, fontWeight: '700' },
+  divisionTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  divisionName: { flex: 1, gap: 2 },
+  divisionLabel: { color: '#ECEFF2', fontSize: 14, fontWeight: '700' },
+  divisionDetail: { color: '#A3AEB9', fontSize: 11.5 },
+  divisionPct: { fontSize: 20, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  divisionTrack: { height: 6, borderRadius: 3, backgroundColor: '#2C343C', overflow: 'hidden' },
+  divisionParts: { color: '#A3AEB9', fontSize: 12, fontVariant: ['tabular-nums'] },
 
   // Loading / empty / error
-  stateBlock: { gap: 8, alignItems: 'center' },
-  skeletonHero: {
-    width: '100%',
-    height: 120,
-    borderRadius: 14,
-    backgroundColor: '#1D2329',
-    borderWidth: 1,
-    borderColor: '#2C343C',
-  },
-  skeletonRow: { flexDirection: 'row', gap: 8, width: '100%' },
-  skeletonHalf: {
-    flex: 1,
-    height: 90,
-    borderRadius: 14,
-    backgroundColor: '#1D2329',
-    borderWidth: 1,
-    borderColor: '#2C343C',
-  },
+  stateBlock: { gap: 12, alignItems: 'center' },
+  skeleton: { height: 210 },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   stateCard: {
     backgroundColor: '#1D2329',
     borderWidth: 1,
