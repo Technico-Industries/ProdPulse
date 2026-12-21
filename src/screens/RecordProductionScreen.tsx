@@ -139,6 +139,9 @@ import { deleteSlotWithBackup, restorableSlots, restoreDeletedSlot } from '../ut
 import { parseRejectionCount, rejectionFieldText, stepRejectionCount } from '../utils/rejectionCount';
 import { FinalizeGuard, createFinalizeGuard } from '../utils/finalizeGuard';
 import { Person, isHandover, recorderIdentity, sessionNowAbs, slotEntryStatuses, splitCreateOnlyFields, syncAttributionFields } from '../utils/supervisorHandover';
+import {
+  PressMachine, expectedStrokes, lineCycleTime, machineKey, machineRecords, machineTotals, missingMachines, parseMachines,
+} from '../utils/pressMachines';
 import { isMultiPartWeldingLine, trackFields, trackOf, trackSessionDocId } from '../utils/weldingMultiPart';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -151,6 +154,8 @@ type Line = {
   division?: string | null;
   lineName?: string | null;
   parts?: { name: string; cycleTimeSeconds: number }[];
+  // Press Shop lines only (utils/pressMachines).
+  machines?: PressMachine[];
 };
 
 type Slot = ScheduleSlot;
@@ -239,6 +244,9 @@ interface ActiveSessionDoc {
   // Bawal 1 → Welding: which of the line's parts running side by side this
   // session records (utils/weldingMultiPart). Missing = 1.
   trackIndex?: number;
+  // Press Shop: the line's machines when production started
+  // (utils/pressMachines). Missing = one count per hour.
+  pressMachines?: PressMachine[];
 }
 
 // Thrown inside a sync transaction when the session doc is gone (finalized
@@ -813,7 +821,8 @@ function currentStartableShift(profile: ScheduleProfile = ASSEMBLY_SCHEDULE): 'A
 
 // Planned parts for a list of slots on one part (the shift's planned total
 // before any changeover exists).
-function plannedTotalFor(slotList: Slot[], line: Line | null, partIndex: number): number {
+function plannedTotalFor(slotList: Slot[], line: Line | null, partIndex: number, machines: PressMachine[] = []): number {
+  if (machines.length) return slotList.reduce((sum, s) => sum + expectedStrokes(machines, s.productiveMinutes), 0);
   const cycle = line?.parts?.[partIndex]?.cycleTimeSeconds ?? 0;
   if (!cycle) return 0;
   return slotList.reduce((sum, s) => sum + expectedPartsFor(cycle, s.productiveMinutes), 0);
@@ -1000,6 +1009,13 @@ function RecordProductionCore(props: RecordProductionProps) {
   // time, stored as the line's single implicit part (index 0).
   const isPressLine = isPressWorkshop(scheduleWorkshop);
   const lossReasons = isPressLine ? PRESS_LOSS_REASONS : LOSS_REASONS;
+  // Machines whose strokes are entered every hour: the running session's own
+  // copy, or the chosen line's while setting up. Empty = one count per hour.
+  const [sessionMachines, setSessionMachines] = useState<PressMachine[]>([]);
+  const pressMachines = useMemo(
+    () => (phase === 'active' ? sessionMachines : isPressLine ? selectedLine?.machines ?? [] : []),
+    [phase, sessionMachines, isPressLine, selectedLine]
+  );
 
   // Setup only: when the chosen line moves to a workshop with a different
   // schedule (Assembly ↔ Welding), re-default the shift that may be started
@@ -1386,8 +1402,8 @@ function RecordProductionCore(props: RecordProductionProps) {
   // changeover exists yet at the moment production starts. Deleted slots
   // (see visibleSlots) don't contribute to this total.
   const shiftPlannedTotal = useMemo(
-    () => plannedTotalFor(visibleSlots, selectedLine, selectedPartIndex),
-    [visibleSlots, selectedLine, selectedPartIndex]
+    () => plannedTotalFor(visibleSlots, selectedLine, selectedPartIndex, pressMachines),
+    [visibleSlots, selectedLine, selectedPartIndex, pressMachines]
   );
 
   // Part Target Summary — redistributes the FIXED shiftPlannedTotal across
@@ -1721,6 +1737,7 @@ function RecordProductionCore(props: RecordProductionProps) {
               name: p.name ?? p.partName ?? '',
               cycleTimeSeconds: Number(p.cycleTimeSeconds ?? p.cycleTime ?? p.cycle ?? 0),
             })),
+            machines: parseMachines(data.machines),
           };
         });
         if (!mounted) return;
@@ -1971,6 +1988,9 @@ function RecordProductionCore(props: RecordProductionProps) {
             lossReasonNote: r.lossReasonNote ?? null,
             createdAtMs: timestampToMillis(r.createdAt),
             updatedAtMs: timestampToMillis(r.updatedAt),
+            machineStrokes: Array.isArray(r.machines)
+              ? Object.fromEntries(r.machines.filter((m: any) => m?.id && typeof m.strokes === 'number').map((m: any) => [m.id, m.strokes]))
+              : null,
           };
         });
       } catch (e) {
@@ -2032,6 +2052,7 @@ function RecordProductionCore(props: RecordProductionProps) {
     setSelectedShift(sd.shift);
     setSelectedLineId(sd.lineId);
     setSelectedPartIndex(sd.selectedPartIndex);
+    setSessionMachines(parseMachines(sd.pressMachines));
     setSessionTrack(trackOf(sd as any));
     latestRef.current = { ...latestRef.current, sessionTrack: trackOf(sd as any) };
     // The STARTER's details, as stored — shown in the header and never
@@ -2642,6 +2663,14 @@ function RecordProductionCore(props: RecordProductionProps) {
     });
   }
 
+  // Sets the segment map and, for a press line, the hour counts that are the
+  // total of its machines' strokes.
+  function applyProducedSegment(next: Record<string, number | null>) {
+    setProducedSegment(next);
+    const totals = machineTotals(next);
+    if (Object.keys(totals).length) setProducedBySlot((p) => ({ ...p, ...totals }));
+  }
+
   // ── Sync conflicts (see threeWayMerge) — shown under the header.
   // "Use this value" applies the value that was not kept, as a new edit.
   function applyConflictValue(c: SyncConflict) {
@@ -2651,7 +2680,7 @@ function RecordProductionCore(props: RecordProductionProps) {
         setProducedBySlot((p) => ({ ...p, [Number(c.key)]: v ?? null }));
         break;
       case 'producedSegment':
-        setProducedSegment((p) => ({ ...p, [c.key]: v ?? null }));
+        applyProducedSegment({ ...producedSegment, [c.key]: v ?? null });
         break;
       case 'rejectionsBySlot':
         setRejectionsBySlot((p) => { const n = { ...p }; if (v == null) delete n[c.key]; else n[c.key] = v; return n; });
@@ -2695,9 +2724,10 @@ function RecordProductionCore(props: RecordProductionProps) {
   function describeConflict(c: SyncConflict): string {
     const label = CONFLICT_FIELD_LABELS[c.field] ?? c.field;
     if (!c.key) return label;
-    const [idx, seg] = c.key.split(/[:|]/);
+    const [idx, seg, machineId] = c.key.split(/[:|]/);
     const slot = slots.find((s) => s.index === Number(idx));
-    const part = seg === 'before' ? ' (before changeover)' : seg === 'after' ? ' (after changeover)' : '';
+    const part = seg === 'before' ? ' (before changeover)' : seg === 'after' ? ' (after changeover)'
+      : seg === 'm' ? ` (${pressMachines.find((m) => m.id === machineId)?.name ?? 'machine'})` : '';
     return `${label} · ${slot?.label ?? `slot ${idx}`}${part}`;
   }
 
@@ -2943,7 +2973,7 @@ function RecordProductionCore(props: RecordProductionProps) {
     setStartingProduction(true);
     // Planned total from the schedule for THIS start time (no changeovers or
     // deleted slots exist yet), rather than the last render's value.
-    const plannedTotal = plannedTotalFor(buildSlots(selectedShift, otHours, [], startAbs, scheduleProfile), selectedLine, selectedPartIndex);
+    const plannedTotal = plannedTotalFor(buildSlots(selectedShift, otHours, [], startAbs, scheduleProfile), selectedLine, selectedPartIndex, pressMachines);
     const sessionInstanceId = newSessionInstanceId();
     try {
       const docRef = doc(db, 'activeSessions', lineId);
@@ -2969,6 +2999,7 @@ function RecordProductionCore(props: RecordProductionProps) {
         lineStopped: false,
         productionDate: pd,
         plannedProductionTotal: plannedTotal,
+        ...(pressMachines.length ? { pressMachines } : {}),
         productionStartMinutesAbs: startAbs,
         productionStartedAt: Timestamp.fromMillis(productionDayMinuteToMillis(pd, startAbs)),
         lossReasonBySlot: {},
@@ -2983,6 +3014,7 @@ function RecordProductionCore(props: RecordProductionProps) {
         updatedAt: serverTimestamp(),
       });
       setSessionLineId(lineId);
+      setSessionMachines(pressMachines);
       setSessionStarter({ uid: user?.uid ?? null, name: supervisorName || null, code: supervisorCode || null });
       // Pinned for the lifetime of this session — every record it writes,
       // including Finalize after midnight/the cutover, uses this date.
@@ -3219,6 +3251,7 @@ function RecordProductionCore(props: RecordProductionProps) {
     // line was down; only ACTUAL output (producedThisSlot) reflects real
     // stops.
     function frozenExpected(partIdx: number, minutes: number): number {
+      if (pressMachines.length) return expectedStrokes(pressMachines, minutes);
       return expectedPartsFor(selectedLine?.parts?.[partIdx]?.cycleTimeSeconds ?? 0, minutes);
     }
     const slotKey = (slotIndex: number) => ({ productionDate: prodDate, lineId, shift: selectedShift, slotIndex, track: sessionTrack });
@@ -3275,7 +3308,8 @@ function RecordProductionCore(props: RecordProductionProps) {
         await upsertProductionRecord(slotId(s.index, 'full'), {
           ...base,
           partName: selectedLine.parts?.[activePart]?.name ?? null,
-          cycleTimeSeconds: selectedLine.parts?.[activePart]?.cycleTimeSeconds ?? null,
+          cycleTimeSeconds: pressMachines.length ? lineCycleTime(pressMachines) : selectedLine.parts?.[activePart]?.cycleTimeSeconds ?? null,
+          ...(pressMachines.length ? { machines: machineRecords(pressMachines, producedSegment, s.index, s.productiveMinutes) } : {}),
           slotIndex: s.index, slotLabel: s.label,
           slotStartMinutesAbs: s.startMinutesAbs, slotEndMinutesAbs: s.endMinutesAbs, hourStartMinutesAbs: s.hourStartAbs,
           slotDurationMinutes: s.durationMinutes, productiveMinutes: productive,
@@ -3924,6 +3958,7 @@ function RecordProductionCore(props: RecordProductionProps) {
   // co.afterMinutes (raw), not the stop-reduced `productive`/`prodBefore`/
   // `prodAfter` variables.
   function expectedParts(partIdx: number, minutes: number) {
+    if (pressMachines.length) return expectedStrokes(pressMachines, minutes);
     return expectedPartsFor(selectedLine?.parts?.[partIdx]?.cycleTimeSeconds ?? 0, minutes);
   }
 
@@ -3942,7 +3977,7 @@ function RecordProductionCore(props: RecordProductionProps) {
   // impact of the shortfall itself (loss can exceed logged downtime when the
   // gap isn't fully explained by a stop, e.g. slow running or quality loss).
   function lossTimeMinutes(partIdx: number, lossParts: number) {
-    const cycle = selectedLine?.parts?.[partIdx]?.cycleTimeSeconds ?? 0;
+    const cycle = pressMachines.length ? lineCycleTime(pressMachines) : selectedLine?.parts?.[partIdx]?.cycleTimeSeconds ?? 0;
     if (!cycle || lossParts <= 0) return 0;
     return Math.round(((lossParts * cycle) / 60) * 100) / 100;
   }
@@ -4162,6 +4197,11 @@ function RecordProductionCore(props: RecordProductionProps) {
     const lossReasonBySlot = lossReasonBySlotRef.current;
     const co = changeovers[slot.index] ?? null;
     if (!co) {
+      const missing = missingMachines(pressMachines, producedSegment, slot.index);
+      if (missing.length) {
+        notify('Missing strokes', `Enter the stroke count of ${missing.map((m) => m.name).join(', ')}. Enter 0 for a machine that did not run.`);
+        return;
+      }
       const produced = producedBySlot[slot.index];
       if (produced == null) { Alert.alert('Missing', 'Enter produced for this slot.'); return; }
       // Same part and minutes saveSlot uses, so the loss-reason prompt
@@ -4242,7 +4282,8 @@ function RecordProductionCore(props: RecordProductionProps) {
         await upsertProductionRecord(slotId('full'), {
           ...baseDoc,
           partName: selectedLine.parts?.[activePart]?.name ?? null,
-          cycleTimeSeconds: selectedLine.parts?.[activePart]?.cycleTimeSeconds ?? null,
+          cycleTimeSeconds: pressMachines.length ? lineCycleTime(pressMachines) : selectedLine.parts?.[activePart]?.cycleTimeSeconds ?? null,
+          ...(pressMachines.length ? { machines: machineRecords(pressMachines, producedSegment, slot.index, slot.productiveMinutes) } : {}),
           slotIndex: slot.index, slotLabel: slot.label,
           slotStartMinutesAbs: slot.startMinutesAbs, slotEndMinutesAbs: slot.endMinutesAbs, hourStartMinutesAbs: slot.hourStartAbs,
           slotDurationMinutes: slot.durationMinutes, productiveMinutes: productive,
@@ -4328,7 +4369,7 @@ function RecordProductionCore(props: RecordProductionProps) {
       // device's edits of this slot, so the session matches the record.
       const segKeys = co ? [`${slot.index}:before`, `${slot.index}:after`] : [String(slot.index)];
       const savedKeys = new Set<string>([
-        ...(co ? segKeys.map((k) => `producedSegment|${k}`) : [`producedBySlot|${slot.index}`]),
+        ...(co ? segKeys.map((k) => `producedSegment|${k}`) : [`producedBySlot|${slot.index}`, ...pressMachines.map((m) => `producedSegment|${machineKey(slot.index, m.id)}`)]),
         ...segKeys.map((k) => `rejectionsBySlot|${k}`),
         ...segKeys.map((k) => `lossReasonBySlot|${k}`),
       ]);
@@ -4459,7 +4500,19 @@ function RecordProductionCore(props: RecordProductionProps) {
           )}
 
           {/* PART — Press lines have none (their single implicit part is used) */}
-          {selectedLine && isPressLine ? (
+          {selectedLine && isPressLine && pressMachines.length ? (
+            <View style={styles.field}>
+              <Text style={styles.label}>Machines ({pressMachines.length})</Text>
+              <View style={styles.machineList}>
+                {pressMachines.map((m) => (
+                  <View key={m.id} style={styles.machineListRow}>
+                    <Text style={styles.machineName} numberOfLines={1}>{m.name}</Text>
+                    <Text style={styles.muted}>{m.cycleTimeSeconds}s</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : selectedLine && isPressLine ? (
             <PickerBox
               label="Cycle Time"
               value={`${selectedLine.parts?.[0]?.cycleTimeSeconds ?? 0}s`}
@@ -4823,7 +4876,9 @@ function RecordProductionCore(props: RecordProductionProps) {
           </Text>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <Text style={[styles.sessionInfoText, { flexShrink: 1 }]} numberOfLines={2}>
-              {isPressLine
+              {pressMachines.length
+                ? `Machines: ${pressMachines.map((m) => m.name).join(', ')}`
+                : isPressLine
                 ? `Cycle time: ${selectedLine?.parts?.[0]?.cycleTimeSeconds ?? '—'}s`
                 : `Part: ${selectedLine?.parts?.[currentActivePartIndex]?.name ?? '—'}`}
             </Text>
@@ -4946,11 +5001,16 @@ function RecordProductionCore(props: RecordProductionProps) {
             lossKey: string;
             onSave: () => void;
             onDelete: () => void;
+            // Press lines: one stroke count per machine instead of the single
+            // Produced field; producedDisplay is their total.
+            machines?: { id: string; name: string; expected: number; value: number | null; onChange: (v: number | null) => void }[];
           }) {
             const {
               cardKey, stopSlotIndex, timeLabel, minutesLabel, partName, expParts,
-              enteredValue, onChangeEntered, producedDisplay, rejectKey, lossKey, onSave, onDelete,
+              enteredValue, onChangeEntered, producedDisplay, rejectKey, lossKey, onSave, onDelete, machines = [],
             } = opts;
+            // A shortfall means something only once every machine is entered.
+            const entryComplete = machines.every((m) => m.value != null);
             const runningStop = slotHasRunningStop(stopSlotIndex);
             const disabled = isLineStopped;
             // Both halves of a changeover slot share the hourly slot's state.
@@ -4988,7 +5048,7 @@ function RecordProductionCore(props: RecordProductionProps) {
                   <Text style={styles.muted}>Expected: {expParts}</Text>
                   {producedDisplay != null && (
                     <Text style={{ color: producedDisplay >= expParts ? '#4C9A6A' : '#F2A93B', fontWeight: '700' }}>
-                      Produced: {producedDisplay}
+                      {machines.length ? 'Total strokes' : 'Produced'}: {producedDisplay}
                     </Text>
                   )}
                 </View>
@@ -4996,6 +5056,32 @@ function RecordProductionCore(props: RecordProductionProps) {
                 {/* Body: input + controls */}
                 <View style={styles.slotBody}>
                   <View style={{ flex: 1 }}>
+                    {machines.length ? (
+                      <View style={{ gap: 8 }}>
+                        <Text style={[styles.labelSmall, { marginBottom: 0 }]}>Strokes per machine</Text>
+                        {machines.map((m) => (
+                          <View key={m.id} style={styles.machineRow}>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={styles.machineName} numberOfLines={2}>{m.name}</Text>
+                              <Text style={styles.machineTarget}>Target {m.expected}</Text>
+                            </View>
+                            <TextInput
+                              keyboardType="number-pad"
+                              style={[styles.input, styles.machineInput, disabled && styles.disabledInput]}
+                              placeholder="Strokes"
+                              placeholderTextColor="#5C6670"
+                              value={m.value == null ? '' : String(m.value)}
+                              onChangeText={(t) => { const n = t.replace(/[^0-9]/g, ''); m.onChange(n === '' ? null : Number(n)); }}
+                              maxLength={6}
+                              editable={!disabled}
+                              onBlur={flushIfPending}
+                              accessibilityLabel={`Strokes of ${m.name}, ${timeLabel}`}
+                            />
+                          </View>
+                        ))}
+                      </View>
+                    ) : (
+                    <>
                     <Text style={styles.labelSmall}>Produced</Text>
                     <TextInput
                       keyboardType="number-pad"
@@ -5010,6 +5096,8 @@ function RecordProductionCore(props: RecordProductionProps) {
                       // autosave effect; leaving the field just saves sooner.
                       onBlur={flushIfPending}
                     />
+                    </>
+                    )}
                     <View style={{ marginTop: 8 }}>
                       <Text style={styles.labelSmall}>Rejections</Text>
                       <RejectionCounter
@@ -5027,7 +5115,7 @@ function RecordProductionCore(props: RecordProductionProps) {
                   {/* Right column: part + stop/resume */}
                   <View style={styles.controlsColumn}>
                     <View style={styles.controlBlock}>
-                      <Text style={styles.labelSmall}>Part</Text>
+                      <Text style={styles.labelSmall}>{machines.length ? 'Line' : 'Part'}</Text>
                       <View style={styles.smallBox}>
                         <Text style={{ color: '#F2A93B', fontWeight: '700', fontSize: 11 }} numberOfLines={2}>{partName}</Text>
                       </View>
@@ -5091,14 +5179,14 @@ function RecordProductionCore(props: RecordProductionProps) {
                 ))}
 
                 {/* Loss tile — only shown once there's an actual shortfall for this card */}
-                {producedDisplay != null && producedDisplay < expParts && (() => {
+                {entryComplete && producedDisplay != null && producedDisplay < expParts && (() => {
                   const lossAmt = expParts - producedDisplay;
                   const reason = lossReasonBySlot[lossKey];
                   return (
                     <View style={styles.lossBox}>
                       <View style={styles.lossHeader}>
                         <Ionicons name="trending-down" size={13} color="#D64545" />
-                        <Text style={styles.lossTitle}>Loss: {lossAmt} pcs</Text>
+                        <Text style={styles.lossTitle}>Loss: {lossAmt} {machines.length ? 'strokes' : 'pcs'}</Text>
                       </View>
                       <Pressable onPress={() => openLossModal(lossKey, lossAmt)} style={reason ? styles.lossReasonPill : styles.lossReasonMissingPill}>
                         <Text style={reason ? styles.lossReasonText : styles.lossReasonMissingText}>
@@ -5182,6 +5270,13 @@ function RecordProductionCore(props: RecordProductionProps) {
                 lossKey: String(s.index),
                 onSave: () => attemptSave(s),
                 onDelete: () => handleDeleteSlot(s.index),
+                machines: pressMachines.map((m) => ({
+                  id: m.id,
+                  name: m.name,
+                  expected: expectedPartsFor(m.cycleTimeSeconds, s.productiveMinutes),
+                  value: producedSegment[machineKey(s.index, m.id)] ?? null,
+                  onChange: (v) => applyProducedSegment({ ...producedSegment, [machineKey(s.index, m.id)]: v }),
+                })),
               }));
             } else {
               // Changeover slot — split into a BEFORE card (old part) and an
@@ -5699,6 +5794,12 @@ const styles = StyleSheet.create({
   slotHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
   deleteSlotBtn: { padding: 3, borderRadius: 6 },
   slotLabel: { color: '#ECEFF2', fontWeight: '800', fontSize: 13 },
+  machineList: { backgroundColor: '#1D2329', borderWidth: 1, borderColor: '#2C343C', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 4 },
+  machineListRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingVertical: 8 },
+  machineRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  machineName: { color: '#ECEFF2', fontSize: 13, fontWeight: '700', flexShrink: 1 },
+  machineTarget: { color: '#8A96A3', fontSize: 11, marginTop: 1 },
+  machineInput: { width: 92, height: 44 },
   slotInfoRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
   partTargetInline: { color: '#4C9A6A', fontSize: 13, fontWeight: '800' },
   slotBody: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },

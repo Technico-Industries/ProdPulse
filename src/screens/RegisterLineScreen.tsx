@@ -24,6 +24,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { useAuthStore } from '../stores/authStore';
+import { lineCycleTime, parseMachines } from '../utils/pressMachines';
 import { PLANTS, WORKSHOPS, divisionsForWorkshop, isPressWorkshop } from '../constants/lineOptions';
 
 interface PartRow {
@@ -82,8 +83,10 @@ export default function RegisterLineScreen() {
   const [division, setDivision] = useState<string | null>(null);
   const [lineName, setLineName] = useState('');
   const [parts, setParts] = useState<PartRow[]>([{ id: makeId(), name: '', cycleTime: '' }]);
-  // Press Shop lines have no division and no parts — just one line-level cycle time.
-  const [lineCycleTime, setLineCycleTime] = useState('');
+  // Press Shop lines have no division and no parts — they have machines, each
+  // with its own cycle time. A row's id is stored and never changes: hourly
+  // strokes are recorded against it.
+  const [machines, setMachines] = useState<PartRow[]>([{ id: makeId(), name: '', cycleTime: '' }]);
   const isPress = isPressWorkshop(workshop);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -99,8 +102,14 @@ export default function RegisterLineScreen() {
           setWorkshop(data.workshop ?? null);
           setDivision(data.division ?? null);
           setLineName(data.lineName ?? '');
-          const lineCycle = data.cycleTimeSeconds ?? data.parts?.[0]?.cycleTimeSeconds;
-          if (lineCycle != null) setLineCycleTime(String(lineCycle));
+          const savedMachines = parseMachines(data.machines);
+          if (savedMachines.length) {
+            setMachines(savedMachines.map((m) => ({ id: m.id, name: m.name, cycleTime: String(m.cycleTimeSeconds) })));
+          } else if (isPressWorkshop(data.workshop)) {
+            // Registered before machines existed: carry its cycle time over.
+            const lineCycle = data.cycleTimeSeconds ?? data.parts?.[0]?.cycleTimeSeconds;
+            setMachines([{ id: makeId(), name: '', cycleTime: lineCycle != null ? String(lineCycle) : '' }]);
+          }
           if (Array.isArray(data.parts) && data.parts.length > 0) {
             setParts(
               data.parts.map((p: any) => ({
@@ -133,13 +142,34 @@ export default function RegisterLineScreen() {
     setParts((prev) => prev.map((p) => (p.id === id ? { ...p, [field]: value } : p)));
   };
 
+  const addMachine = () => {
+    setMachines((prev) => [...prev, { id: makeId(), name: '', cycleTime: '' }]);
+  };
+
+  const removeMachine = (id: string) => {
+    setMachines((prev) => (prev.length === 1 ? prev : prev.filter((m) => m.id !== id)));
+  };
+
+  const updateMachine = (id: string, field: 'name' | 'cycleTime', value: string) => {
+    setMachines((prev) => prev.map((m) => (m.id === id ? { ...m, [field]: value } : m)));
+  };
+
   const validate = (): string | null => {
     if (!plant) return 'Select a plant.';
     if (!workshop) return 'Select a workshop.';
     if (isPress) {
       if (!lineName.trim()) return 'Line name is required.';
-      const t = Number(lineCycleTime);
-      if (!lineCycleTime.trim() || isNaN(t) || t <= 0) return 'Enter a valid cycle time.';
+      const cleanMachines = machines.filter((m) => m.name.trim() || m.cycleTime.trim());
+      if (cleanMachines.length === 0) return 'Add at least one machine.';
+      const names = new Set<string>();
+      for (const m of cleanMachines) {
+        const name = m.name.trim();
+        if (!name) return 'Every machine needs a name.';
+        const t = Number(m.cycleTime);
+        if (!m.cycleTime.trim() || !Number.isFinite(t) || t <= 0) return `Enter a valid cycle time for "${name}".`;
+        if (names.has(name.toLowerCase())) return `Two machines are named "${name}". Give each its own name.`;
+        names.add(name.toLowerCase());
+      }
       return null;
     }
     if (!division) return 'Select a division.';
@@ -165,10 +195,14 @@ export default function RegisterLineScreen() {
     setFormError(null);
     setSubmitting(true);
     try {
-      // Press lines keep one implicit part (named after the line) so production
-      // recording and reports, which read parts[i].cycleTimeSeconds, keep working.
+      // Press lines keep one implicit part (named after the line, with the
+      // machines' combined cycle time) so everything that reads
+      // parts[i].cycleTimeSeconds keeps working.
+      const cleanMachines = isPress
+        ? parseMachines(machines.map((m) => ({ id: m.id, name: m.name, cycleTimeSeconds: Number(m.cycleTime) })))
+        : [];
       const cleanParts = isPress
-        ? [{ name: lineName.trim(), cycleTimeSeconds: Number(lineCycleTime) }]
+        ? [{ name: lineName.trim(), cycleTimeSeconds: lineCycleTime(cleanMachines) }]
         : parts
             .filter((p) => p.name.trim())
             .map((p) => ({ name: p.name.trim(), cycleTimeSeconds: Number(p.cycleTime) }));
@@ -178,7 +212,8 @@ export default function RegisterLineScreen() {
         division: isPress ? null : division,
         lineName: lineName.trim(),
         parts: cleanParts,
-        cycleTimeSeconds: isPress ? Number(lineCycleTime) : null,
+        machines: isPress ? cleanMachines : null,
+        cycleTimeSeconds: isPress ? lineCycleTime(cleanMachines) : null,
       };
 
       if (isEditMode) {
@@ -226,7 +261,9 @@ export default function RegisterLineScreen() {
 
           <Text style={styles.title}>{isEditMode ? 'Edit Line' : 'Register New Line'}</Text>
           <Text style={styles.subtitle}>
-            {isEditMode ? 'Update this line\u2019s details and parts' : 'Locate the line and define the parts it runs'}
+            {isPress
+              ? isEditMode ? 'Update this line\u2019s details and machines' : 'Locate the line and add its machines'
+              : isEditMode ? 'Update this line\u2019s details and parts' : 'Locate the line and define the parts it runs'}
           </Text>
 
           <Text style={styles.sectionLabel}>LOCATION</Text>
@@ -258,17 +295,59 @@ export default function RegisterLineScreen() {
           </View>
 
           {isPress ? (
-            <View style={styles.field}>
-              <Text style={styles.label}>CYCLE TIME (SEC)</Text>
-              <TextInput
-                style={styles.input}
-                value={lineCycleTime}
-                onChangeText={setLineCycleTime}
-                placeholder="e.g. 20"
-                placeholderTextColor="#5C6670"
-                keyboardType="decimal-pad"
-              />
+          <>
+          <View style={styles.divider} />
+
+          <View style={styles.partsHeader}>
+            <Text style={styles.sectionLabel}>MACHINES</Text>
+            <Pressable style={styles.addPartButton} onPress={addMachine} hitSlop={8} accessibilityRole="button">
+              <Ionicons name="add-circle" size={18} color="#F2A93B" />
+              <Text style={styles.addPartText}>Add Machine</Text>
+            </Pressable>
+          </View>
+
+          {machines.map((machine, index) => (
+            <View key={machine.id} style={styles.partCard}>
+              <View style={styles.partCardHeader}>
+                <Text style={styles.partIndex}>MACHINE {index + 1}</Text>
+                {machines.length > 1 && (
+                  <Pressable
+                    onPress={() => removeMachine(machine.id)}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove machine ${machine.name.trim() || index + 1}`}
+                  >
+                    <Ionicons name="trash-outline" size={18} color="#8A96A3" />
+                  </Pressable>
+                )}
+              </View>
+
+              <View style={styles.partRow}>
+                <View style={[styles.field, { flex: 1.4, marginBottom: 0 }]}>
+                  <Text style={styles.label}>MACHINE NAME</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={machine.name}
+                    onChangeText={(v) => updateMachine(machine.id, 'name', v)}
+                    placeholder="e.g. Press 1"
+                    placeholderTextColor="#5C6670"
+                  />
+                </View>
+                <View style={[styles.field, { flex: 1, marginBottom: 0 }]}>
+                  <Text style={styles.label}>CYCLE TIME (SEC)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={machine.cycleTime}
+                    onChangeText={(v) => updateMachine(machine.id, 'cycleTime', v)}
+                    placeholder="e.g. 20"
+                    placeholderTextColor="#5C6670"
+                    keyboardType="decimal-pad"
+                  />
+                </View>
+              </View>
             </View>
+          ))}
+          </>
           ) : (
           <>
           <View style={styles.divider} />

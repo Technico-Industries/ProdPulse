@@ -57,6 +57,7 @@
     "test:shift-b-overnight": "tsx scripts/testShiftBOvernight.ts",
     "test:end-production": "tsx scripts/testEndProduction.ts",
     "test:model-part": "tsx scripts/testModelPartProduction.ts",
+    "test:press-machines": "tsx scripts/testPressMachines.ts",
     "test:slot-recovery": "tsx scripts/testSlotRecovery.ts",
     "test:recording-inputs": "tsx scripts/testRecordingInputs.ts",
     "test:done-production": "tsx scripts/testDoneProduction.ts",

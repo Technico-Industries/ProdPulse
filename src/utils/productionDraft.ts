@@ -25,6 +25,8 @@
 // this value" action. Exceptions: a stop closed on either side stays closed,
 // and values the supervisor just explicitly saved (Save Slot) win.
 
+import { machineKey, machineTotals } from './pressMachines';
+
 // ─── Production record identity (moved unchanged from RecordProductionScreen) ─
 
 export type SlotSegment = 'full' | 'before' | 'after';
@@ -293,9 +295,22 @@ export function threeWayMerge(base: SyncState, local: SyncState, remote: SyncSta
     const m = mergeMap<V>(field, { '': b }, { '': l }, { '': r }, opts, conflicts);
     return m[''] as V;
   };
+  const producedSegment = mergeMap('producedSegment', base.producedSegment, local.producedSegment, remote.producedSegment, opts, conflicts);
+  // Press machines (utils/pressMachines): an hour with machine strokes has no
+  // count of its own — it is re-summed from the merged strokes, so it never
+  // clashes on its own either.
+  const strokeTotals = machineTotals(producedSegment);
+  const countConflicts: SyncConflict[] = [];
+  const producedBySlot = {
+    ...mergeMap('producedBySlot', base.producedBySlot, local.producedBySlot, remote.producedBySlot, opts, countConflicts),
+    ...strokeTotals,
+  };
+  countConflicts.forEach((c) => {
+    if (!(c.key in strokeTotals)) conflicts.push({ ...c, id: `${opts.deviceId ?? 'device'}-${opts.nowMs}-${conflicts.length}` });
+  });
   const merged: SyncState = {
-    producedBySlot: mergeMap('producedBySlot', base.producedBySlot, local.producedBySlot, remote.producedBySlot, opts, conflicts),
-    producedSegment: mergeMap('producedSegment', base.producedSegment, local.producedSegment, remote.producedSegment, opts, conflicts),
+    producedBySlot,
+    producedSegment,
     rejectionsBySlot: mergeMap('rejectionsBySlot', base.rejectionsBySlot, local.rejectionsBySlot, remote.rejectionsBySlot, opts, conflicts),
     lossReasonBySlot: mergeMap('lossReasonBySlot', base.lossReasonBySlot, local.lossReasonBySlot, remote.lossReasonBySlot, opts, conflicts),
     changeovers: mergeMap('changeovers', base.changeovers, local.changeovers, remote.changeovers, opts, conflicts),
@@ -631,6 +646,8 @@ export interface RestoreRecord {
   lossReasonNote: string | null;
   createdAtMs: number | null;
   updatedAtMs: number | null;
+  // Press lines: machine id → strokes (the record's `machines`).
+  machineStrokes?: Record<string, number> | null;
 }
 
 // Records written before this session instance started belong to an earlier
@@ -711,6 +728,10 @@ export function fillFromRecords(
     if (!split.has(i)) {
       const r = segs.full;
       if (!r) return;
+      // Nothing entered for this hour here: bring back its machine strokes too.
+      if (data.producedBySlot[String(i)] == null) {
+        for (const [id, n] of Object.entries(r.machineStrokes ?? {})) data.producedSegment[machineKey(i, id)] = n;
+      }
       const matches = fillQuantity(data.producedBySlot, String(i), r);
       fillRejections(String(i), r);
       fillReason(String(i), r);

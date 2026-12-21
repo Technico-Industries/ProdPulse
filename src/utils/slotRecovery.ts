@@ -20,6 +20,7 @@ import {
   SyncState,
 } from './productionDraft';
 import { completeRunningStops, stopIdOf } from './downtime';
+import { machineKeysOfSlot, machineTotals } from './pressMachines';
 
 export interface DeletedSlotMeta {
   label: string | null;
@@ -49,6 +50,8 @@ export function deleteSlotWithBackup(state: SyncState, slotIndex: number, meta: 
   if (state.deletedSlotIndices.includes(slotIndex)) return state;
   const key = String(slotIndex);
   const keys = slotKeys(slotIndex);
+  // Changeover halves and, on a press line, every machine's strokes.
+  const producedKeys = [...segmentKeys(slotIndex), ...machineKeysOfSlot(state.producedSegment, slotIndex)];
   const backup: DeletedSlotBackup = {
     slotIndex,
     deletedAtMs: nowMs,
@@ -56,7 +59,7 @@ export function deleteSlotWithBackup(state: SyncState, slotIndex: number, meta: 
     startMinutesAbs: meta.startMinutesAbs,
     endMinutesAbs: meta.endMinutesAbs,
     produced: state.producedBySlot[key] ?? null,
-    producedSegment: pick(state.producedSegment, segmentKeys(slotIndex)),
+    producedSegment: pick(state.producedSegment, producedKeys),
     rejections: pick(state.rejectionsBySlot, keys),
     lossReasons: pick(state.lossReasonBySlot, keys),
     changeover: state.changeovers[key] ?? null,
@@ -65,7 +68,7 @@ export function deleteSlotWithBackup(state: SyncState, slotIndex: number, meta: 
   return {
     ...state,
     producedBySlot: omit(state.producedBySlot, [key]),
-    producedSegment: omit(state.producedSegment, segmentKeys(slotIndex)),
+    producedSegment: omit(state.producedSegment, producedKeys),
     rejectionsBySlot: omit(state.rejectionsBySlot, keys),
     lossReasonBySlot: omit(state.lossReasonBySlot, keys),
     changeovers: omit(state.changeovers, [key]),
@@ -114,8 +117,12 @@ export function restoreDeletedSlot(state: SyncState, slotIndex: number): Restore
     return out;
   };
 
-  const producedBySlot = fill('producedBySlot', state.producedBySlot, backup.produced != null ? { [key]: backup.produced } : {});
   const producedSegment = fill('producedSegment', state.producedSegment, backup.producedSegment ?? {});
+  const strokeTotals = machineTotals(producedSegment); // press machines: the count is their total
+  const producedBySlot =
+    key in strokeTotals
+      ? { ...state.producedBySlot, [key]: strokeTotals[key] }
+      : fill('producedBySlot', state.producedBySlot, backup.produced != null ? { [key]: backup.produced } : {});
   const rejectionsBySlot = fill<number>('rejectionsBySlot', state.rejectionsBySlot, backup.rejections ?? {});
   const lossReasonBySlot = fill<StoredLossReason>('lossReasonBySlot', state.lossReasonBySlot, backup.lossReasons ?? {});
   const changeovers = fill('changeovers', state.changeovers, backup.changeover ? { [key]: backup.changeover } : {});

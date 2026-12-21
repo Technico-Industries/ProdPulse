@@ -16,6 +16,7 @@ import WebRefreshButton from '../components/WebRefreshButton';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { collection, getDocs, orderBy, query, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../services/firebase';
+import { PressMachine, parseMachines } from '../utils/pressMachines';
 import { WORKSHOPS, divisionsForWorkshop, isPressWorkshop } from '../constants/lineOptions';
 
 interface LineItem {
@@ -26,6 +27,7 @@ interface LineItem {
   lineName: string;
   partCount: number;
   isPress: boolean;
+  machines: PressMachine[];
   cycleTimeSeconds: number | null;
 }
 
@@ -55,6 +57,7 @@ export default function ManageLinesScreen() {
             lineName: data.lineName ?? '—',
             partCount: Array.isArray(data.parts) ? data.parts.length : 0,
             isPress: isPressWorkshop(data.workshop),
+            machines: isPressWorkshop(data.workshop) ? parseMachines(data.machines) : [],
             cycleTimeSeconds: Number(data.cycleTimeSeconds ?? data.parts?.[0]?.cycleTimeSeconds) || null,
           };
         })
@@ -160,7 +163,7 @@ export default function ManageLinesScreen() {
       <View style={[styles.header, { flexDirection: 'row', alignItems: 'center', gap: 12 }]}>
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Manage Lines</Text>
-          <Text style={styles.subtitle}>Tap a line to edit its details or models</Text>
+          <Text style={styles.subtitle}>Tap a line to edit its details, parts or machines</Text>
         </View>
         <WebRefreshButton onRefresh={handleRefresh} refreshing={refreshing} />
       </View>
@@ -281,10 +284,23 @@ export default function ManageLinesScreen() {
                     {item.isPress ? `${item.plant} · ${item.workshop}` : `${item.plant} · ${item.workshop} · ${item.division}`}
                   </Text>
                   <Text style={styles.cardMeta}>
-                    {item.isPress
-                      ? `Cycle time ${item.cycleTimeSeconds ?? '—'}s`
+                    {item.machines.length
+                      ? `${item.machines.length} machine${item.machines.length === 1 ? '' : 's'}`
+                      : item.isPress
+                      ? `Cycle time ${item.cycleTimeSeconds ?? '—'}s · no machines added`
                       : `${item.partCount} part${item.partCount === 1 ? '' : 's'}`}
                   </Text>
+                  {item.machines.length > 0 && (
+                    <View style={styles.machineRow}>
+                      {item.machines.map((m) => (
+                        <View key={m.id} style={styles.machineChip}>
+                          <Text style={styles.machineChipText}>
+                            {m.name} <Text style={styles.machineChipCycle}>{m.cycleTimeSeconds}s</Text>
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
                 </View>
                 <Ionicons name="chevron-forward" size={20} color="#5C6670" />
               </Pressable>
@@ -391,6 +407,10 @@ const styles = StyleSheet.create({
   cardTitle: { color: '#ECEFF2', fontSize: 15, fontWeight: '700' },
   cardSubtitle: { color: '#8A96A3', fontSize: 12.5, marginTop: 2 },
   cardMeta: { color: '#5C6670', fontSize: 11.5, marginTop: 3 },
+  machineRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  machineChip: { borderWidth: 1, borderColor: '#2C343C', backgroundColor: '#14181C', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
+  machineChipText: { color: '#ECEFF2', fontSize: 11.5, fontWeight: '600' },
+  machineChipCycle: { color: '#8A96A3' },
   cardDivider: { height: 1, backgroundColor: '#2C343C' },
   cardActions: { flexDirection: 'row' },
   actionDivider: { width: 1, backgroundColor: '#2C343C' },
