@@ -8,7 +8,6 @@ import {
   SafeAreaView,
   ScrollView,
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
@@ -26,6 +25,7 @@ import { db } from '../services/firebase';
 import { useAuthStore } from '../stores/authStore';
 import { lineCycleTime, parseMachines } from '../utils/pressMachines';
 import { PLANTS, WORKSHOPS, divisionsForWorkshop, isPressWorkshop } from '../constants/lineOptions';
+import SavedConfirmModal from '../components/SavedConfirmModal';
 
 interface PartRow {
   id: string;
@@ -90,6 +90,7 @@ export default function RegisterLineScreen() {
   const isPress = isPressWorkshop(workshop);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ title: string; message: string; after: () => void } | null>(null);
 
   useEffect(() => {
     if (!isEditMode) return;
@@ -222,18 +223,22 @@ export default function RegisterLineScreen() {
           updatedBy: user?.uid ?? null,
           updatedAt: serverTimestamp(),
         });
-        Alert.alert('Line Updated', `${lineName.trim()} was saved successfully.`, [
-          { text: 'OK', onPress: () => navigation.goBack() },
-        ]);
+        setSaved({
+          title: 'Line Updated',
+          message: `${lineName.trim()} was saved successfully.`,
+          after: () => navigation.goBack(),
+        });
       } else {
         await addDoc(collection(db, 'productionLines'), {
           ...lineFields,
           createdBy: user?.uid ?? null,
           createdAt: serverTimestamp(),
         });
-        Alert.alert('Line Registered', `${lineName.trim()} was saved successfully.`, [
-          { text: 'OK', onPress: () => navigation.navigate('Home') },
-        ]);
+        setSaved({
+          title: 'Line Registered',
+          message: `${lineName.trim()} was saved successfully.`,
+          after: () => navigation.navigate('Home'),
+        });
       }
     } catch (e) {
       setFormError('Could not save to Firebase. Check your connection and try again.');
@@ -419,6 +424,16 @@ export default function RegisterLineScreen() {
           </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
+      <SavedConfirmModal
+        visible={saved !== null}
+        title={saved?.title ?? ''}
+        message={saved?.message ?? ''}
+        onClose={() => {
+          const after = saved?.after;
+          setSaved(null);
+          after?.();
+        }}
+      />
     </SafeAreaView>
   );
 }

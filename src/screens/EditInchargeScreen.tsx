@@ -19,6 +19,7 @@ import { db } from '../services/firebase';
 import { sendSupervisorPasswordReset } from '../services/firebaseAdmin';
 import { useAuthStore } from '../stores/authStore';
 import { PLANTS, WORKSHOPS, ASSIGN_ROLES } from '../constants/lineOptions';
+import SavedConfirmModal from '../components/SavedConfirmModal';
 
 function ChipSelector({
   label,
@@ -70,6 +71,7 @@ export default function EditInchargeScreen() {
   const [saving, setSaving] = useState(false);
   const [sendingReset, setSendingReset] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [savedVisible, setSavedVisible] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -125,9 +127,7 @@ export default function EditInchargeScreen() {
         updatedBy: currentUser?.uid ?? null,
         updatedAt: serverTimestamp(),
       });
-      Alert.alert('Saved', 'Incharge account updated.', [
-        { text: 'OK', onPress: () => navigation.goBack() },
-      ]);
+      setSavedVisible(true);
     } catch (e) {
       setFormError('Could not save changes. Check your connection and try again.');
     } finally {
@@ -289,6 +289,15 @@ export default function EditInchargeScreen() {
           </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
+      <SavedConfirmModal
+        visible={savedVisible}
+        title="Changes Saved"
+        message={`${name.trim() || 'This incharge'}'s account was updated successfully.`}
+        onClose={() => {
+          setSavedVisible(false);
+          navigation.goBack();
+        }}
+      />
     </SafeAreaView>
   );
 }

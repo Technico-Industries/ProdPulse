@@ -8,7 +8,6 @@ import {
   SafeAreaView,
   ScrollView,
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
@@ -17,6 +16,7 @@ import { useNavigation } from '@react-navigation/native';
 import { useAuthStore } from '../stores/authStore';
 import { createSupervisorAccount } from '../services/firebaseAdmin';
 import { PLANTS, WORKSHOPS, ASSIGN_ROLES } from '../constants/lineOptions';
+import SavedConfirmModal from '../components/SavedConfirmModal';
 
 function ChipSelector({
   label,
@@ -64,6 +64,7 @@ export default function RegisterInchargeScreen() {
   const [assign, setAssign] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ title: string; message: string } | null>(null);
 
   if (user && user.role !== 'admin') {
     return (
@@ -110,9 +111,10 @@ export default function RegisterInchargeScreen() {
         assign: assign!,
         createdBy: user?.uid ?? 'unknown',
       });
-      Alert.alert('Incharge Created', `${name.trim()} can now sign in with ${email.trim()}.`, [
-        { text: 'OK', onPress: () => navigation.navigate('Home') },
-      ]);
+      setSaved({
+        title: 'Incharge Created',
+        message: `${name.trim()} was saved successfully and can now sign in with ${email.trim()}.`,
+      });
     } catch (e: any) {
       setFormError(mapCreateError(e.code));
     } finally {
@@ -219,6 +221,15 @@ export default function RegisterInchargeScreen() {
           </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
+      <SavedConfirmModal
+        visible={saved !== null}
+        title={saved?.title ?? ''}
+        message={saved?.message ?? ''}
+        onClose={() => {
+          setSaved(null);
+          navigation.navigate('Home');
+        }}
+      />
     </SafeAreaView>
   );
 }
