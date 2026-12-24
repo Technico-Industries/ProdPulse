@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -88,6 +88,7 @@ export default function RegisterLineScreen() {
   // strokes are recorded against it.
   const [machines, setMachines] = useState<PartRow[]>([{ id: makeId(), name: '', cycleTime: '' }]);
   const isPress = isPressWorkshop(workshop);
+  const scrollRef = useRef<ScrollView>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saved, setSaved] = useState<{ title: string; message: string; after: () => void } | null>(null);
@@ -187,6 +188,15 @@ export default function RegisterLineScreen() {
     return null;
   };
 
+  // Stay here after registering, ready for the next line: the location is kept,
+  // the rest is cleared (fresh row ids, so machine ids are never reused).
+  const resetForNextLine = () => {
+    setLineName('');
+    setParts([{ id: makeId(), name: '', cycleTime: '' }]);
+    setMachines([{ id: makeId(), name: '', cycleTime: '' }]);
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
+  };
+
   const handleSubmit = async () => {
     const err = validate();
     if (err) {
@@ -237,7 +247,7 @@ export default function RegisterLineScreen() {
         setSaved({
           title: 'Line Registered',
           message: `${lineName.trim()} was saved successfully.`,
-          after: () => navigation.navigate('Home'),
+          after: resetForNextLine,
         });
       }
     } catch (e) {
@@ -258,7 +268,7 @@ export default function RegisterLineScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        <ScrollView ref={scrollRef} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <Pressable onPress={() => navigation.goBack()} style={styles.backButton} hitSlop={12}>
             <Ionicons name="arrow-back" size={22} color="#8A96A3" />
             <Text style={styles.backText}>Back</Text>
