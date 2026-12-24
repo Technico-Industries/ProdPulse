@@ -2,9 +2,9 @@ export const PLANTS = ['Bawal 1', 'Bawal 2'];
 export const WORKSHOPS = ['Assembly Shop', 'Welding Shop', 'Plating Shop', 'Press Shop'];
 export const DIVISIONS = ['Side Door', 'S. Jack', 'RR Center', 'Break Pedal', 'Hood Hinge', 'Back Door', 'Non-MSIL', 'Count Cable', 'CNC Pipe Bending', 'Bolt Stacking', 'Nissan P1324'];
 export const ASSIGN_ROLES = ['Supervisor', 'Technician', 'Restocker', 'Quality Control'];
-// Bawal 1 → Welding records production per division (Div-1 … Div-5) the way
+// Bawal 1 → Welding records production per division (Div-1 … Div-5, Manual Welding) the way
 // Assembly does per its sections. Every other workshop keeps DIVISIONS.
-export const WELDING_DIVISIONS = ['Div-1', 'Div-2', 'Div-3', 'Div-4', 'Div-5'];
+export const WELDING_DIVISIONS = ['Div-1', 'Div-2', 'Div-3', 'Div-4', 'Div-5', 'Manual Welding'];
 
 export function isWeldingWorkshop(w: string | null | undefined) {
   return !!w && w.toLowerCase().includes('welding');

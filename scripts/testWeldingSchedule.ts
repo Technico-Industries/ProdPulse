@@ -227,8 +227,8 @@ test('supervisor slot status uses the session workshop schedule', () => {
 
 console.log('Divisions');
 
-test('Welding shows Div-1 … Div-5; Assembly keeps its sections', () => {
-  assert.deepEqual(WELDING_DIVISIONS, ['Div-1', 'Div-2', 'Div-3', 'Div-4', 'Div-5']);
+test('Welding shows Div-1 … Div-5 and Manual Welding; Assembly keeps its sections', () => {
+  assert.deepEqual(WELDING_DIVISIONS, ['Div-1', 'Div-2', 'Div-3', 'Div-4', 'Div-5', 'Manual Welding']);
   assert.deepEqual(divisionsForWorkshop('Welding Shop'), WELDING_DIVISIONS);
   assert.deepEqual(divisionsForWorkshop('Assembly Shop'), DIVISIONS);
   assert.ok(workshopHasDivisions('Welding Shop') && workshopHasDivisions('Assembly Shop'));
